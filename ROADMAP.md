@@ -1,6 +1,6 @@
 # 🧭 Sezika 路线图
 
-> **工具链 C# 迁移进行中；GPU 全量训练暂停，等待算力与资金支持。** 更新于 2026-10-15。本文是唯一的当前阶段计划。
+> **工具链 C# 迁移进行中；GPU 全量训练暂停，等待算力与资金支持。** 更新于 2026-11-20。本文是唯一的当前阶段计划。
 
 状态：✅ 已有对应范围证据 · ⏸️ 部分完成、当前暂停 · ⏳ 待完成。实现、数值、真实训练、质量、校准、AOT 与性能分别验收。
 
@@ -44,6 +44,8 @@
 T3的`task prepare`仍仅生成配置。c89b5bc已实现只读`task validate-inputs`及真实`task resident`启动前同计划准入，核完整corpus、来源policy/complete-scan/严格长度与底座readback；本机synthetic正负例、取消和完整分母证据见上表。CPU模拟保持独立，服务器/GPU仍NOT_RUN；对应T7门须另外绑定当前来源和调用者。
 
 2026-10-15实际调用者修复状态：c1b03b8已删除DatasetTool的冗余SET，双平台JIT及14项实际CLI回归通过。fe65e1f的SSH上传预检四源重构已通过Windows合同与回环35项，原native9端到端FAIL不改，当前native9/Linux/crossOS待验。两平台ProcessFixture NativeAOT仅服务64MiB安装合同，既有构建/help通过按原日期保留；本次Windows安装10项已实际通过，当前Linux材料持久性与98项补验仍待恢复，不将全部21套件标为完成。
+
+2026-11-20继续执行T7当前 caller 审查：使用当前工作树重新 pin 了既有101条 caller 路径中的99条，2条在有界读取中未取得当前 pin，保留旧 pin 仅用于暴露缺口。C# `inventory review` 实际 CLI 回执为 `PENDING_review_incomplete_no_mutation`、exit 1、466条分母、Ready=0、ReviewRequired=287、Unknown=179、CallerScopeDeclaredComplete=false；未提供 replacement gate，不能闭合T7。合成 retirement14项、inventory4项和 Sezika.Tooling 无警告构建均通过，实际SDK为11.0.100，项目仍不锁SDK。[当前审查证据](docs/evidence/tooling-retirement-current-2026-11-20/README.md)。下一步先补齐2个pin，扩大完整 caller 范围，再绑定191条 replacement paths；不把 REVIEW_REQUIRED/UNKNOWN 推高为READY。
 
 可选研究 **T-ILGPU**：官方 v2 编译管线/AOT 支持已在 2026-10-08 合入主线，但 GitHub 当前稳定 Release 仍为 v1.5.3。待稳定包/API/许可与实际 PTX、数值、恢复身份验证后再评估升级；当前继续使用固定 1.5.3 的构建期 PTX 流程，不阻塞 T1–T8。来源及限制见评估文档更新。
 
