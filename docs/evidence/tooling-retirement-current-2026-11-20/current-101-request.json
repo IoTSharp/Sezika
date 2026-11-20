@@ -1,0 +1,818 @@
+{
+  "ClassificationPath": "docs/evidence/tooling-migration-classification-2026-10-13.json",
+  "ClassificationSha256": "71117f6b33bdc49e11da582348bd6cae528792a5d57b128471b5d99a29605a8d",
+  "SourceRoot": "D:\\source\\Sezika",
+  "Gates": [],
+  "CurrentCallers": [
+    {
+      "File": {
+        "Path": ".agents/skills/sezika-rental-training/agents/openai.yaml",
+        "Bytes": 334,
+        "Sha256": "51bcca401b8a2fe41067ff52cb752e92e6cf13be44fc5afbbdd04792f06a665b"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": ".agents/skills/sezika-rental-training/references/tools-and-contract.md",
+        "Bytes": 2400,
+        "Sha256": "a04e5c76c43a1f40d92fd4fddc58a65a1a0dac931ab6d1d839f84db63a832c2f"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": ".agents/skills/sezika-rental-training/SKILL.md",
+        "Bytes": 3027,
+        "Sha256": "6832b2339b68e7d1ee014cefcd6a620c0585a2819f4152d174b9a32c006acd74"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "AGENTS.md",
+        "Bytes": 3811,
+        "Sha256": "9eaac64692cfe6da17e91d779875377dc0dc23229ebff9f1476493b3daede0a8"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "CHANGELOG.md",
+        "Bytes": 44321,
+        "Sha256": "e35cd7019f16e97e2f6f877810ab68e1df5799fbbb787298965da2c7765bf2c5"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "docs/tooling-current-workflow.md",
+        "Bytes": 18364,
+        "Sha256": "eeb7428d4df8b141f33048011e4977b75aaa8a4ac21e3a9145c72d1d2b8c2030"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "HANDOFF.md",
+        "Bytes": 81398,
+        "Sha256": "23474365ddb0e61dd78f1c829735b9144a386ab6864e9b0c15390e600861d721"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "README.md",
+        "Bytes": 4955,
+        "Sha256": "4b26e997c87c55446b42404c12549630f5539ae4450af373cebd5f5fc263c29b"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "ROADMAP.md",
+        "Bytes": 15970,
+        "Sha256": "203f6b88da5dab9139260edf293a37034ffe696ac3dd088d1292c03e4d2c8357"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tests/fixtures/independent-oracle/contract.port-derived.v2.json",
+        "Bytes": 4485,
+        "Sha256": "9f8fcfd3b8169edb9a0e8acb07ab70c1e7e23b65a8e893240b066f2db014228a"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tests/fixtures/laya-oracle/contract.port-derived.v2.candidate2.json",
+        "Bytes": 3965,
+        "Sha256": "5f7510e8b44fcb2315fa57213ca54068e0a53ad0e3f50daa0d9a16c7aa41d4eb"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tests/fixtures/laya-oracle/contract.port-derived.v2.json",
+        "Bytes": 3865,
+        "Sha256": "72764bf00b95660cab80ebb38dd3b1d30486a54479d1f26398b082c329d8545e"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tests/fixtures/laya-oracle/reference.cpu-fp32.v1.json",
+        "Bytes": 695430,
+        "Sha256": "bf0d537305149672f07d34dc6b3e2d3614aeb2c26aa6d11aa7902578100c53fa"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tests/PromptJsonChecks.cs",
+        "Bytes": 9526,
+        "Sha256": "c20fc8f92358852e73de42bc3bce8deb2a91ab1b1da90855e3af706eb5d9781d"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/BundleInputChecks.cs",
+        "Bytes": 17842,
+        "Sha256": "72ff866932ebfa8a4a9195d0fca37a69f0d55c3a35f48e9e99042eded9b4d9a4"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/CredentialChecks.cs",
+        "Bytes": 15973,
+        "Sha256": "572a8d3b6a63d72b882f11885a6717495080d3ce282d1cc6c3efb252cb8c1764"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/ExecutionChecks.cs",
+        "Bytes": 26910,
+        "Sha256": "35bdf7c655a665ea2f0cc4a50e78c55ed8a247a67297d51ba9d4816b5e4a927e"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/InventoryChecks.cs",
+        "Bytes": 1853,
+        "Sha256": "f93d865ab04e24e21ff90f2610164f13602197c04c90d533059e0db2a4ceee25"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/NativeAuditChecks.cs",
+        "Bytes": 16622,
+        "Sha256": "91f30bfc2a8b3809f07e1e2c49faecf4f1e09f4d57ab617ed1c1eff8b5095762"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/NativeGitChecks.cs",
+        "Bytes": 55022,
+        "Sha256": "c3505306a676d3530e895d207ee5bf3c0dd1bd2b9240f4767af93c7a13fc5bc8"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/NativeGitHttpFixture.cs",
+        "Bytes": 24744,
+        "Sha256": "c30f58bd4db5da1456c5e84058e78241142493d278e2f5693b23109b747661b4"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/NativeGitHttpServer.cs",
+        "Bytes": 10904,
+        "Sha256": "c96ea4c6ba8d76a4b33f707060020b1d2aa06ca925e2f59926ec54037de5c4a4"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/OracleBatchChecks.cs",
+        "Bytes": 15235,
+        "Sha256": "7d7db5ff2546d584566dbf04510984a505ecff635b4e19a0b5823ab27a960c0e"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/ResidentChecks.cs",
+        "Bytes": 18813,
+        "Sha256": "289cbee199c91adcc5cb2835a7ae1082f25048d5057f03dd2a366e0590d6ddb0"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/RetirementChecks.cs",
+        "Bytes": 29396,
+        "Sha256": "673db50027daec7c743c89a6249cb5b6bab70d3cb696115342f2d414615319a1"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/TaskChecks.cs",
+        "Bytes": 7710,
+        "Sha256": "fbb1da972ef55f96bbeb6121db21ff7a8fee16bdea95cea9dbdcf5ccec7fec64"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/TransportChecks.cs",
+        "Bytes": 72475,
+        "Sha256": "33e42a0f1ff7e67d0eaa757d399d2a8160a40904a9b5156a04ad60cba2c7fe1c"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/ValidationChecks.cs",
+        "Bytes": 24186,
+        "Sha256": "98765cc9e1fbf67efaf34d692f69bc774c52d8c35232bc0f94a371adc05d4b34"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/ValidationCliChecks.cs",
+        "Bytes": 7961,
+        "Sha256": "b70df667930b9af41d28d86f38f8050baee3638ce2263fbc1eb8510702a5cb6e"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tests/Sezika.Tooling.Tests/WindowsLifecycleChecks.cs",
+        "Bytes": 17252,
+        "Sha256": "64ec2c55cb1a645574992d7bb3960b18487371dc6ccfb5f8bd9f518836303c9a"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Benchmarks/README.md",
+        "Bytes": 16235,
+        "Sha256": "3d7c686e6610526f09a421a6c7011eb17401f9a43381bc28bc8c55afd3a0c01d"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Coverage/README.md",
+        "Bytes": 3081,
+        "Sha256": "ea75da9dc335b22c853323b6b48f0bd3ad7bf9d01ffe6d21d62e4046bcc45403"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Evaluation/BaselineVerification.cs",
+        "Bytes": 52304,
+        "Sha256": "1ab6e374f745956cac7be0ec7b0e0efce9501f6d692e3703b8b6a45916c2487f"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCapture/Program.cs",
+        "Bytes": 51864,
+        "Sha256": "0c46e2fbaacdc280c324638fbb526d8f0a44a1cf37b8cd89742c623b93b64d56"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/Contracts.cs",
+        "Bytes": 18729,
+        "Sha256": "219d4ec45a2db03fd29f58f9a5084b0a718f8e5bdace5719cd09cdf1041e4d0f"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/PortPickleReader.cs",
+        "Bytes": 9321,
+        "Sha256": "f843ec0294815dc9e97b773a7ef4fb9a7998c18184f545f815990b57faa86b64"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/PortReferenceProof.cs",
+        "Bytes": 25544,
+        "Sha256": "ff1b322eed21f0c25b139ba9539bc6d29c835d743a9decef5c1346d26584284a"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/Program.cs",
+        "Bytes": 7046,
+        "Sha256": "6d3082990aba79c8d1673b7024d0f5ec94d96071f902e740abcfd6a6bd00be4d"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/README.md",
+        "Bytes": 6433,
+        "Sha256": "f2e55f3bfa5a899769ce4c8846903eba4e86035ad9f108926c178ab49eaa52a5"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentNumericCompare/SelfTests.cs",
+        "Bytes": 31717,
+        "Sha256": "aa3917cd7051317c8803bcd252c0deaa24c5cd9c911aa97953c520a351035ccf"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.IndependentOracle/README.md",
+        "Bytes": 7001,
+        "Sha256": "adab245b190216a5b56672bbeacd40008df2aa2796ea712ace9dc53107535eb7"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.LayaOracle/README.md",
+        "Bytes": 6471,
+        "Sha256": "31da019a1f2fab639a1f428b30ef6a9a8058309fd3e246bcac894a9997dcc2aa"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.LayaOracle/source-lock.json",
+        "Bytes": 1658,
+        "Sha256": "901527bdd7da7732c2d12903a45dcc1984ac2187e14214ae780286c585f2e287"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ModelTool/README.md",
+        "Bytes": 1159,
+        "Sha256": "c4ccf87714d585f16ce657ec92e405b3ef37d31defd332c0741c75183bd25a5f"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.NumericParity/README.md",
+        "Bytes": 4687,
+        "Sha256": "6da3460a03d0106d8a21bc417a3bf2c905a8db4db666ae45b0274fdb49530233"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.OracleCapture/PortReferenceProof.cs",
+        "Bytes": 28254,
+        "Sha256": "4d307ae7709ad013c3639cde7817d4efaf73d772a1d143b71e653cec6ac167d4"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.OracleCapture/Program.cs",
+        "Bytes": 22115,
+        "Sha256": "c624bfabc9ee7c87760cc2e6b30ac758ee1e604797f4925df103ea16929c05e7"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.OracleCompare/README.md",
+        "Bytes": 6218,
+        "Sha256": "4e1be21147d67b3407fdb511ce94d7e5d2cfb7982f5b99d1672e17083b452101"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ProcessFixture/Program.cs",
+        "Bytes": 23371,
+        "Sha256": "68ea6c0c33e8042055016ed78bf3f42a9c6d0b7f2d129a4039fd32f11c132fca"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Contracts.cs",
+        "Bytes": 5876,
+        "Sha256": "72fb0f741edecbafe0d6b3daf37f2ec2c7a52dccd4ff11cafa5d0a501a9e1cc8"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Laya/LayaCases.cs",
+        "Bytes": 5251,
+        "Sha256": "1808202b6dcbf51db2ed8c5ffddee50a212d0f0cfe12b8c3033269e6b47d4906"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Laya/LayaQuestion.cs",
+        "Bytes": 11629,
+        "Sha256": "ba8101196b96ec9be2f06e9e00e5ca0e11506164bab87c6a2d66b7f795c7578b"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Laya/LayaSequence.cs",
+        "Bytes": 5514,
+        "Sha256": "20410b747f2c770f44ce891750c6b79d941039e590747e69a01b830a7f708c9d"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Laya/PortProof.cs",
+        "Bytes": 7851,
+        "Sha256": "5e4ed8e5f201978b3005d473a56cf15b2eff41a683d2ec10d7263582537be75a"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Program.cs",
+        "Bytes": 10383,
+        "Sha256": "5da0d0121a931e20b42aeb9635fe66f7721929f324954dee68f6ac1c3eb27063"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Provenance/BuildProofExporter.cs",
+        "Bytes": 13675,
+        "Sha256": "732fcb602b6b8906e07f766e6ec75f8c6951142426e8d52475e90075b5042077"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Provenance/CompiledProgramProof.cs",
+        "Bytes": 41031,
+        "Sha256": "2fb45280f00b2ba1927148b6f994ebec3191f98c16568342674605f17fec58ba"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/Provenance/ProofChecks.cs",
+        "Bytes": 32132,
+        "Sha256": "f15b039112ac5bbbf451b82215ce08a932afd3c12c7f973cc82c458a8afa2087"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/README.md",
+        "Bytes": 8535,
+        "Sha256": "4193700ec4582e171920274f171a3ee4d60a2a54ee8df831a5430bfba283ee53"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.ReferenceTool/RestrictedPickle.cs",
+        "Bytes": 9297,
+        "Sha256": "eb8a0157e8c3e7472993cd73518044b013ccb239f70be54866b420e4f9c262a2"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/IntegrationChecks.cs",
+        "Bytes": 11127,
+        "Sha256": "1b8d9c800a8616ca0ecf4d0f878860045a3e04a12550ed6edda7e739f1ca5a90"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/PinnedSession.cs",
+        "Bytes": 12177,
+        "Sha256": "9b86c0a92ca1ffe69552e11e36bce500c8db05f3561774d576b72393aa49135a"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/Program.cs",
+        "Bytes": 13343,
+        "Sha256": "e8b607a6cd94f85262c8465def3dc7bf3a0f48884f392bf6a688451573f61ecb"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/README.md",
+        "Bytes": 4263,
+        "Sha256": "5e918993e8e40a758df57a62c1f91b3a66ef6e98af708b6cc18a78a82ffa9327"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/RemoteChecks.cs",
+        "Bytes": 17344,
+        "Sha256": "4d54f89a5665a6de425e1b80e8c5db36237624ffa79d0dec4cc801775eb00a53"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/RemoteDispatch.cs",
+        "Bytes": 14540,
+        "Sha256": "25cac7387cbee98a3538999368fd9c0f517c7bb88dd2ef4cd0e65b576dad70e1"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/RemotePaths.cs",
+        "Bytes": 5849,
+        "Sha256": "89b9eb156bb5aaf31a7780847e6ffe813d03be0a66d959723df260dced7eb7fb"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/RemoteWorker.cs",
+        "Bytes": 7672,
+        "Sha256": "fcc8e25cd8b0a96858dc4a51c6f9115021c77507f5e3f573b45951236dd9fde8"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteTool/Sezika.RemoteTool.csproj",
+        "Bytes": 451,
+        "Sha256": "404188548b22dfb5eee6576d41d2725ea6f39df6c6093d6c5ab2722f18159718"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RemoteWorker/README.md",
+        "Bytes": 1062,
+        "Sha256": "e9d9ca73d73878928ea1725af19c0fe14489e3f08f7bdd00b5c988eaa0585f8b"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RepositoryTrainer/Acceptance.cs",
+        "Bytes": 18705,
+        "Sha256": "67c7628503d128a6a63e66eec70682bff570f268d5936b2b5509fa169d1db799"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RepositoryTrainer/CorpusLengthScan.cs",
+        "Bytes": 41431,
+        "Sha256": "60c3b44b8990bc22f54f9a310fb3f84062fdba2f371c36ef2a6505cdad5d8a61"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RepositoryTrainer/CorpusWorkflow.cs",
+        "Bytes": 51874,
+        "Sha256": "0a97212fbba25d315cd225da4a0aa394df3d967e7d500d52f531070352938cea"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.RepositoryTrainer/Workflow.cs",
+        "Bytes": 22084,
+        "Sha256": "5a48b1dd172633c8d68a4acd1c6687b577a47d85f2816b15a2107eb39d2a5500"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/Checks.cs",
+        "Bytes": 54142,
+        "Sha256": "33ef7756ec613e6216b6e2ee530b1a65f05021a8383bbe0b3fac9dbb10208c79"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/FixtureServer.cs",
+        "Bytes": 13355,
+        "Sha256": "d52dd13af790ccac55c695a264b399234e1fd6bfa728b8d4a9025f0e61bee436"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/NativeWorkerCase.cs",
+        "Bytes": 9928,
+        "Sha256": "8b04ae882d304f85a77ac761e981cf2b577b3b327096911826200787c1d605e4"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/Program.cs",
+        "Bytes": 12908,
+        "Sha256": "b8ed538aada155c57ddd0e5cb7fd47bd78066e0326a03151a61888ae9f9eaf1e"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/README.md",
+        "Bytes": 4720,
+        "Sha256": "7dfaff4cfffb0fc9f46ec04b2d86837d89a1ad1e80dc1e2794c8294351130251"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/Sezika.SshFixture.csproj",
+        "Bytes": 418,
+        "Sha256": "87b9ab2dc9f553d754d3aa0049d5933f823c1b3a1107af4791643ef13bc5bb3e"
+      },
+      "Kind": "configuration"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.SshFixture/SftpBackend.cs",
+        "Bytes": 16753,
+        "Sha256": "3296b1fa9a3150765a9a6f57ac0e4434ed43149fafb776100c3106b1704c828a"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Corpus/CorpusComposition.cs",
+        "Bytes": 16042,
+        "Sha256": "79acea3bd42007ab8939dec6dc2c258dd159c18fe7c7c869e448aa83f3bef9ce"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Corpus/README.md",
+        "Bytes": 9086,
+        "Sha256": "bda2034218aa90efeb5a4d35aa6ff759f1a07cde43d4e4c4b63f3d055c30d3f2"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Execution/ExecutionContracts.cs",
+        "Bytes": 5959,
+        "Sha256": "499b4acbf63dbd99d379e4fa990809e36cc3fe354fd8df89cf4d4fee87fe4e74"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Execution/LinuxExecutionSession.cs",
+        "Bytes": 43809,
+        "Sha256": "254df11a2a0ad1e96dcc27a64ac26f8f46e98834a94a29084b66e67b3ffcb742"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Execution/ProcessExecutor.cs",
+        "Bytes": 49735,
+        "Sha256": "02a6f0de26ca1901b2a86b857d43a13e8f6d1608dea915fb418248ab2981a988"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Execution/README.md",
+        "Bytes": 13176,
+        "Sha256": "8b592004b0c71f5d63ac25be11f6b570671695b1eae189765149881441330067"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Execution/WindowsExecutionSession.cs",
+        "Bytes": 17188,
+        "Sha256": "6ddc5d227c08f6ab9b29236c9d82ebb673197aaf3446b08b8151637e776c2db1"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Git/NativeGit.cs",
+        "Bytes": 55984,
+        "Sha256": "4d666062c33e9944547fe56d592d8fb2818917215e8cdab589ffcf588c7e0a2c"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Git/NativeGitHook.cs",
+        "Bytes": 4539,
+        "Sha256": "5d535536549d18963d8f52bc528e5c281366e530569d6ade10b1fda6b3efcc40"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Inventory/RetirementReview.cs",
+        "Bytes": 34053,
+        "Sha256": "030d8e8138504bd3a4ac0f1b1376190f9afb0b3adba4eb39e1aa604e0b7215bc"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/InventoryOperations.cs",
+        "Bytes": 7257,
+        "Sha256": "ceb092c150f867b303fbd45ff0fa035613112f7b554d705fbc0af17ad13310ff"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Oracle/OracleBatchOperations.cs",
+        "Bytes": 36571,
+        "Sha256": "5969528a6895c06f6599d4f8a09c39a2f06e65c8cdc04f6a3075f5083beb7650"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Oracle/OracleIntegrity.cs",
+        "Bytes": 8258,
+        "Sha256": "32fbb7cbbac7ff37092ce79074d9aff23ed6af753f4017832254ba6e5dad12b5"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/ProcessAudit.cs",
+        "Bytes": 24857,
+        "Sha256": "adcc5208ad7b396fdcb4a490d3598cb08a83a3874b088b9a8603acf27afb2d13"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/README.md",
+        "Bytes": 5163,
+        "Sha256": "c1055900bccfd447fd15fe4d6816ad4a3e62345cabfadb97eda7fbc2f02baf56"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Tasks/BundleBuild.cs",
+        "Bytes": 9300,
+        "Sha256": "541c14c30f85d7eb44877d89efca167c96368073531b8da3f8909e8b650fd9db"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Tasks/ResidentController.cs",
+        "Bytes": 21364,
+        "Sha256": "b5a30ccaded45918cebf7753c4a593bb187c0faf23e7c4113f84f6d1b4c280bd"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Tasks/TaskOperations.cs",
+        "Bytes": 21245,
+        "Sha256": "1d170197f31ee107104c039b951eff61dc35da4e0aa8f4e544149e056b6076f3"
+      },
+      "Kind": "code"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Validation/README.md",
+        "Bytes": 10948,
+        "Sha256": "6774a9ae438a9a68c096d823e43d28b06fe7322515a472032bbf2585ed287ccd"
+      },
+      "Kind": "documentation"
+    },
+    {
+      "File": {
+        "Path": "tools/Sezika.Tooling/Validation/ValidationBatch.cs",
+        "Bytes": 14424,
+        "Sha256": "dbfdba77d8c4349e7684289eaa1c2ddac97bfb18920c2677223b70f344a04320"
+      },
+      "Kind": "code"
+    }
+  ],
+  "CallerScopeDeclaredComplete": false,
+  "ExpectedEntries": 466
+}
