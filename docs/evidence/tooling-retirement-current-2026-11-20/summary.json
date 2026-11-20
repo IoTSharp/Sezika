@@ -34,8 +34,10 @@
   ],
   "CurrentCallerReview": {
     "CallerPathsSupplied": 101,
-    "CurrentCallerPinsRead": 99,
-    "PreviousPinsRetainedForReadErrorsOrSizeLimits": 2,
+    "CurrentCallerPinsRead": 100,
+    "PreviousPinsRetainedForReadErrorsOrSizeLimits": 1,
+    "SizeLimitedCallerIndependentHash": {"Path":"tests/fixtures/laya-oracle/reference.cpu-fp32.v1.json","Bytes":695430,"Sha256":"bf0d537305149672f07d34dc6b3e2d3614aeb2c26aa6d11aa7902578100c53fa","Method":"sha256sum and wc -c"},
+    "MissingCurrentCaller": "tests/fixtures/laya-oracle/contract.port-derived.v2.json",
     "CallerScopeDeclaredComplete": false,
     "GatesSupplied": 0,
     "ExpectedEntries": 466,
@@ -71,7 +73,7 @@
     "ForeignDirtyPreserved": true
   },
   "NextRoadmap": [
-    "Reconcile the 2 caller pins that could not be read under the bounded native read; do not silently treat old pins as current.",
+    "Reconcile the missing current caller tests/fixtures/laya-oracle/contract.port-derived.v2.json; do not silently treat its old pin as current.",
     "Expand the caller inventory beyond the 101-path review and set CallerScopeDeclaredComplete only after the complete current scope is independently pinned.",
     "Bind the 191 replacement paths to exact C# sources and independently verified receipts before rerunning inventory review.",
     "Keep the report's 287 REVIEW_REQUIRED and 179 UNKNOWN separate from READY; do not infer T7/T8 completion."
