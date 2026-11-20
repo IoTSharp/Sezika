@@ -1,0 +1,140 @@
+{
+  "SchemaVersion": 1,
+  "Date": "2026-11-20",
+  "Status": "PASS_LINUX_SSH_CASES1_TO8_NATIVE9_PENDING_FAILURE_PRESERVED",
+  "Linux": {
+    "Distribution": "Ubuntu",
+    "BootId": "b49cfc06-6a77-4816-8744-0b1d516d1318",
+    "Sdk": "10.0.115",
+    "SdkCommit": "8e0f8ed231",
+    "GitLfs": "3.4.1",
+    "DotnetRuntime": "10.0.15",
+    "Clang": "/usr/bin/clang",
+    "Gcc": "/usr/bin/gcc"
+  },
+  "Builds": [
+    {
+      "Project": "Sezika.Tooling",
+      "Target": "net10.0",
+      "Configuration": "Debug",
+      "ExitCode": 0,
+      "Warnings": 0,
+      "Errors": 0
+    },
+    {
+      "Project": "Sezika.SshFixture",
+      "Target": "net10.0",
+      "Configuration": "Debug",
+      "ExitCode": 0,
+      "Warnings": 0,
+      "Errors": 0
+    },
+    {
+      "Project": "Sezika.RemoteTool",
+      "Target": "net10.0",
+      "Configuration": "Debug",
+      "ExitCode": 0,
+      "Warnings": 0,
+      "Errors": 0
+    },
+    {
+      "Project": "Sezika.RemoteWorker",
+      "Target": "linux-x64",
+      "PublishAot": true,
+      "Bytes": 16740760,
+      "Sha256": "b6c13413254695351d1ed947bd2614e3e6410e818559aa34911dd707f7e87e24",
+      "ExitCode": 0
+    },
+    {
+      "Project": "Sezika.ProcessFixture",
+      "Target": "linux-x64",
+      "PublishAot": true,
+      "Bytes": 2818240,
+      "Output": "native-payload-v2",
+      "ExitCode": 0
+    },
+    {
+      "Project": "Sezika.ProcessFixture",
+      "Target": "linux-x64",
+      "SelfContained": true,
+      "PublishAot": false,
+      "Bytes": 78192,
+      "EntrySha256": "6b4ed5ee4f91b2251d38718ca306e5266e94006c020404faa391ec9005a5fa8a",
+      "Output": "native-payload-jit-v1",
+      "ExitCode": 0
+    }
+  ],
+  "SshCases": {
+    "Applications": 8,
+    "Checks": "Actual loopback cases 1..8",
+    "Retries": 0,
+    "Requests": [
+      120,
+      51,
+      121,
+      52,
+      1,
+      92,
+      36,
+      36
+    ],
+    "RemainingHandles": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "AllExit0": true,
+    "AllStatus": "PASS_actual_Csharp_loopback_ssh_sftp_case",
+    "Receipts": "ssh-case1-fixture-result.json..ssh-case8-fixture-result.json"
+  },
+  "Native9": {
+    "OldHistoricalFailure": "FAIL_511_NON_INIT_PLUS_1_INIT_EXHAUSTED_512",
+    "Attempts": [
+      {
+        "Candidate": "native-payload-v1",
+        "Result": "FAIL_PREPARE_MISSING_LINUX_EXECUTABLE"
+      },
+      {
+        "Candidate": "native-payload-v2",
+        "Result": "FAIL_PAYLOAD_BUNDLE_RUNTIME_KIND_MISMATCH"
+      },
+      {
+        "Candidate": "native-payload-jit-v1",
+        "Result": "FAIL_actual_native_worker_case",
+        "Requests": 426,
+        "RemainingHandles": 0,
+        "Failure": "DirectoryNotFoundException:Explicit remote path ancestor/asset is absent.",
+        "NativeWorkerBytes": 16740760,
+        "PayloadFiles": 192
+      }
+    ],
+    "CurrentStatus": "NOT_RUN_ACCEPTED_NATIVE9;current_candidate_failed_and_preserved",
+    "Receipt": "ssh-case9-v3-fixture-result.json"
+  },
+  "InventoryReviewLinux": {
+    "Entries": 466,
+    "Ready": 0,
+    "Pending": 0,
+    "ReviewRequired": 282,
+    "Unknown": 184,
+    "CallerScopeDeclaredComplete": false,
+    "Status": "PENDING_review_incomplete_no_mutation",
+    "CliExitCode": 1,
+    "SourceRoot": "/mnt/d/source/Sezika",
+    "Report": "inventory-review-linux-101-report.json"
+  },
+  "CrossOs": "NOT_RUN",
+  "ProductionCaptures": "NOT_RUN",
+  "ServerGpuTeacherTrainingPublication": "NOT_RUN",
+  "TempRoot": "C:\\Users\\mysti\\Documents\\Codex\\Sezika-tooling-artifacts-20261120\\linux-recovery-v1",
+  "Boundaries": {
+    "OldLossNotOverwritten": true,
+    "NoOldPathReconstruction": true,
+    "NoSourceGitWrites": true
+  }
+}
