@@ -4,9 +4,9 @@ Ubuntu 新 boot 为 b49cfc06-6a77-4816-8744-0b1d516d1318。当前 SDK 为 10.0.1
 
 Linux SSH fixture case1–8 在新 boot 串行通过，状态均为 PASS_actual_Csharp_loopback_ssh_sftp_case，请求数为 120、51、121、52、1、92、36、36，剩余句柄均为 0。旧 Windows 证据没有被重标；这些是新的 Linux 回环回执。
 
-native9 先生成 Linux NativeAOT RemoteWorker（16,740,760 bytes，SHA256 b6c134...f7e87e24），再生成 self-contained JIT ProcessFixture payload（192 个完整运行时文件）。当前候选已进入真实 RemoteDispatch，消耗 426/512 SFTP frames、句柄 0，但在远端路径祖先/资源回读处以 DirectoryNotFoundException 失败。前两个候选的发布形态失败也保留：一个缺少 Linux executable，一个把 NativeAOT payload 错用为 SelfContainedDotnet bundle。
+native9 先生成 Linux NativeAOT RemoteWorker（16,740,760 bytes，SHA256 b6c134...f7e87e24），再生成 self-contained JIT ProcessFixture payload（192 个完整运行时文件）。第一轮真实 RemoteDispatch 因 JIT controller 被误作 broker 而失败；最小修复将 native fixture broker 绑定到 SHA 固定的 NativeAOT worker，随后 case9 实际通过，481/512 SFTP frames、句柄 0，RemoteDispatch 与完整 receipt/readback 均 PASS。前两个候选的发布形态失败仍保留：一个缺少 Linux executable，一个把 NativeAOT payload 错用为 SelfContainedDotnet bundle。
 
-原 native9 历史 FAIL（511 个非 INIT 加 1 个 INIT 耗尽 512 帧）保持不变。当前 native9 尚未通过，不能把 worker/image 构建或 case1–8 通过升级为端到端成功。crossOS、四份 production capture、服务器/GPU/教师/训练/发布仍为 NOT_RUN。
+原 native9 历史 FAIL（511 个非 INIT 加 1 个 INIT 耗尽 512 帧）保持不变。当前 Linux native9 已在修复后的 broker 绑定下通过；这只闭合当前 Linux native9 回环范围，不覆盖 crossOS、四份 production capture、服务器/GPU/教师/训练/发布，后者仍为 NOT_RUN。
 
 Linux 同一 101 caller 请求的 inventory review 真实回执为 466 条分母、Ready=0、ReviewRequired=282、Unknown=184、CallerScopeDeclaredComplete=false、exit1；Windows 与 Linux 的差异来自路径/资源可读性，均保持未闭合。
 

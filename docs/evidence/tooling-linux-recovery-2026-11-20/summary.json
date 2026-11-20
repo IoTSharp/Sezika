@@ -1,7 +1,7 @@
 {
   "SchemaVersion": 1,
   "Date": "2026-11-20",
-  "Status": "PASS_LINUX_SSH_CASES1_TO8_NATIVE9_PENDING_FAILURE_PRESERVED",
+  "Status": "PASS_LINUX_SSH_CASES1_TO9_NATIVE_CLEANUP",
   "Linux": {
     "Distribution": "Ubuntu",
     "BootId": "b49cfc06-6a77-4816-8744-0b1d516d1318",
@@ -104,7 +104,7 @@
         "Result": "FAIL_PAYLOAD_BUNDLE_RUNTIME_KIND_MISMATCH"
       },
       {
-        "Candidate": "native-payload-jit-v1",
+        "Candidate": "native-payload-jit-v1-with-jit-controller",
         "Result": "FAIL_actual_native_worker_case",
         "Requests": 426,
         "RemainingHandles": 0,
@@ -113,8 +113,16 @@
         "PayloadFiles": 192
       }
     ],
-    "CurrentStatus": "NOT_RUN_ACCEPTED_NATIVE9;current_candidate_failed_and_preserved",
-    "Receipt": "ssh-case9-v3-fixture-result.json"
+    "SourceFix": {"Path":"tools/Sezika.SshFixture/FixtureServer.cs","Sha256":"152baf2672ec5a0d829ca6b36347eb90c4774eb4b0b53a5adfa15b68758527d4","Change":"Native case9 broker uses the SHA-bound NativeAOT worker instead of the dotnet JIT controller path"},
+    "CurrentStatus": "PASS_actual_Linux_fixed_worker_SSH_SFTP_native_cleanup",
+    "Requests": 481,
+    "RemainingHandles": 0,
+    "WorkerBytes": 16740760,
+    "WorkerSha256": "b6c13413254695351d1ed947bd2614e3e6410e818559aa34911dd707f7e87e24",
+    "PayloadFiles": 192,
+    "Dispatch": "PASS_remote_native_execution_and_receipt",
+    "Receipt": "ssh-case9-v5-fixture-result.json",
+    "DispatchReceipt": "ssh-case9-v5-dispatch-result.json"
   },
   "InventoryReviewLinux": {
     "Entries": 466,

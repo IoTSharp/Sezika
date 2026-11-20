@@ -152,11 +152,14 @@ internal sealed class FixtureServer : IAsyncDisposable
         var budget = new Budget(35, null, stop.Token);
         if (nativeWorker is null || AssetTransport.FileHash(nativeWorker.Path, budget) != nativeWorker.Sha256) throw new InvalidDataException("Fixed native fixture worker byte identity differs.");
         BundleProof.VerifyLocal(workerBundle!, budget); BundleProof.VerifyLocal(payloadBundle!, budget);
-        var self = Environment.ProcessPath ?? throw new IOException("Fixture native apphost unavailable.");
+        // A JIT controller launched through dotnet must not become the Linux
+        // execution broker. Native case9 requires the fixed, SHA-bound worker
+        // image for both the remote command and its broker/watchdog descendants.
+        var broker = nativeWorker.Path;
         var result = await ProcessExecutor.ExecuteAsync(new ExecutionRequest
         {
             Executable = nativeWorker.Path, ArgumentList = command[1..], WorkingDirectory = root, OutputDirectory = Path.Combine(root, "ssh-outer-execution"),
-            TimeoutSeconds = 20, CleanupSeconds = 5, MaximumProcesses = 32, MaximumOutputBytes = 65536, BrokerExecutable = self,
+            TimeoutSeconds = 20, CleanupSeconds = 5, MaximumProcesses = 32, MaximumOutputBytes = 65536, BrokerExecutable = broker,
             BrokerArgumentPrefix = ["process", "broker"], WatchdogArgumentPrefix = ["process", "watchdog"],
             NestedBrokers = [new() { Executable = nativeWorker.Path, Sha256 = nativeWorker.Sha256, ArgumentPrefix = ["process", "broker"] }]
         }, budget, stop.Token);
