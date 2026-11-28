@@ -85,6 +85,51 @@ internal static class ExecutionChecks
         }
         if (OperatingSystem.IsLinux())
         {
+            check("execution Linux payload survives initiating thread retirement", () =>
+            {
+                var request = Request("marked-success");
+                var marker = request.OutputDirectory + ".started";
+                request.ArgumentList = ["marked-success", marker];
+                request.TimeoutSeconds = 8;
+                using var proofBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                proofBudget.CancelAfter(TimeSpan.FromSeconds(15));
+                var handoff = new TaskCompletionSource<Task<ExecutionResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var invoker = new Thread(() =>
+                {
+                    try
+                    {
+                        var execution = ProcessExecutor.ExecuteAsync(request, new Budget(15, null, proofBudget.Token), proofBudget.Token);
+                        var started = Stopwatch.StartNew();
+                        for (var poll = 0; poll < 240 && started.Elapsed.TotalSeconds < 6; poll++)
+                        {
+                            proofBudget.Token.ThrowIfCancellationRequested();
+                            if (File.Exists(marker) || execution.IsCompleted)
+                                break;
+                            Thread.Sleep(25);
+                        }
+                        handoff.TrySetResult(execution);
+                    }
+                    catch (Exception error) { handoff.TrySetException(error); }
+                }) { IsBackground = true };
+                invoker.Start();
+                try
+                {
+                    var execution = handoff.Task.WaitAsync(proofBudget.Token).GetAwaiter().GetResult();
+                    Assert(invoker.Join(TimeSpan.FromSeconds(2)), "Initiating thread did not exit.");
+                    Assert(File.Exists(marker), "Payload did not prove it started before initiating thread exit.");
+                    var result = execution.WaitAsync(proofBudget.Token).GetAwaiter().GetResult();
+                    Clean(result);
+                    Assert(result.Status == "PASS" && result.ExitCode == 0 &&
+                        File.ReadAllText(Path.Combine(result.OutputDirectory, "stdout.bin")).Contains(
+                            "fixture-kept-running-after-caller-thread-exit", StringComparison.Ordinal),
+                        JsonSerializer.Serialize(result, ExecutionJsonContext.Default.ExecutionResult));
+                }
+                finally
+                {
+                    proofBudget.Cancel();
+                    _ = invoker.Join(TimeSpan.FromSeconds(2));
+                }
+            });
             check("execution actual fast native Git broker and watchdog two-case sample", () => NativeGitBroker(2, "small"));
             check("execution actual fast native Git broker and watchdog eight-case pressure", () => NativeGitBroker(8, "pressure"));
             check("execution three native observers admit actual nested fast Git and watchdog", () =>

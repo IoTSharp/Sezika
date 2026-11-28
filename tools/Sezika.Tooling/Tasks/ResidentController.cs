@@ -146,7 +146,7 @@ internal static class ResidentController
             Path.GetFullPath(contract.OutputDirectory) != Path.GetFullPath(root) || contract.RunId != plan.GetProperty("RunId").GetString() ||
             contract.MaximumSeconds is < 60 or > 86400 || request.MaximumSeconds > contract.MaximumSeconds || contract.TransferReserveSeconds is < 1 || contract.TransferReserveSeconds >= contract.MaximumSeconds ||
             contract.TrainRecords != plan.GetProperty("TrainRecords").GetInt64() || contract.Epochs != plan.GetProperty("Epochs").GetInt32() ||
-            contract.MaximumTokens != plan.GetProperty("MaximumTokens").GetInt32() || contract.CheckpointEvery != request.CheckpointEvery ||
+            contract.MaximumTokens != plan.GetProperty("MaximumTokens").GetInt32() || request.CheckpointEvery > contract.CheckpointEvery ||
             contract.CheckpointEvery != plan.GetProperty("CheckpointEvery").GetInt32() || !plan.GetProperty("ExpectedGpuUuid").GetString()!.Equals(request.GpuUuid, StringComparison.OrdinalIgnoreCase) ||
             contract.SourceCommit != plan.GetProperty("SourceCommit").GetString() || contract.DatasetCommit != plan.GetProperty("DatasetCommit").GetString() || contract.ModelCommit != plan.GetProperty("ModelCommit").GetString())
             throw new InvalidDataException("Resident request differs from prepared task source/model/dataset/global/time contract.");
@@ -169,7 +169,8 @@ internal static class ResidentController
     {
         ProcessExecutor.ValidateExecutable(request.NvidiaSmiExecutable, budget);
         TaskOperations.VerifyFile(request.NvidiaSmiExecutable, new FileInfo(request.NvidiaSmiExecutable).Length, request.NvidiaSmiSha256, budget);
-        var uuid = "GPU-" + request.GpuUuid[..8] + "-" + request.GpuUuid.Substring(8, 4) + "-" + request.GpuUuid.Substring(12, 4) + "-" + request.GpuUuid.Substring(16, 4) + "-" + request.GpuUuid[20..];
+        var normalizedUuid = request.GpuUuid.ToLowerInvariant();
+        var uuid = "GPU-" + normalizedUuid[..8] + "-" + normalizedUuid.Substring(8, 4) + "-" + normalizedUuid.Substring(12, 4) + "-" + normalizedUuid.Substring(16, 4) + "-" + normalizedUuid[20..];
         foreach (var query in new[] { "--query-gpu=uuid,memory.free", "--query-compute-apps=gpu_uuid,pid" })
         {
             budget.Check(); var name = query.StartsWith("--query-gpu", StringComparison.Ordinal) ? "gpu" : "compute";

@@ -106,7 +106,7 @@ internal static class ProcessExecutor
                     OutputDirectory = request.OutputDirectory, WatchdogExecutable = request.BrokerExecutable!, WatchdogArgumentPrefix = request.WatchdogArgumentPrefix,
                     ParentPid = Environment.ProcessId, MaximumSeconds = request.TimeoutSeconds, CleanupSeconds = request.CleanupSeconds,
                     MaximumProcesses = request.MaximumProcesses, Launcher = result.Launcher }, ExecutionJsonContext.Default.BrokerConfiguration));
-                session = new LinuxExecutionSession(request, environment, result.OwnershipId, gate, config);
+                session = await LinuxExecutionSession.StartAsync(request, environment, result.OwnershipId, gate, config, executionBudget).ConfigureAwait(false);
             }
             else throw new PlatformNotSupportedException("Execution supports Windows and Linux.");
             result.RootPid = session.Pid;

@@ -70,18 +70,26 @@ internal sealed class Corpus
             foreach(var item in RowsForShard(shardIndex,budget))yield return item;
         }
     }
-    internal IEnumerable<(TrainingRow Row,string Source,bool Excluded)> RowsForShard(int shardIndex,RunBudget budget)
+    internal void VerifyShard(int shardIndex,RunBudget budget)
+    {
+        budget.Check();if(shardIndex<0||shardIndex>=Manifest.Shards.Length)throw new ArgumentOutOfRangeException(nameof(shardIndex));
+        var shard=Manifest.Shards[shardIndex];var path=Data.Within(_root,shard.Path);
+        if(shard.Records is <1 or >50000||shard.Bytes is <1 or >2L*1024*1024*1024||new FileInfo(path).Length!=shard.Bytes||Data.FileHash(path,budget)!=shard.Sha256||shard.Split is not("train" or "development"))throw new InvalidDataException("Shard identity/count/split differs.");
+    }
+    internal IEnumerable<(TrainingRow Row,string Source,bool Excluded)> RowsForShard(int shardIndex,RunBudget budget,long skip=0)
     {
             if(shardIndex<0||shardIndex>=Manifest.Shards.Length)throw new ArgumentOutOfRangeException(nameof(shardIndex));
             var shard=Manifest.Shards[shardIndex];
             budget.Check();var path=Data.Within(_root,shard.Path);
-            if(shard.Records is <1 or >50000||shard.Bytes is <1 or >2L*1024*1024*1024||new FileInfo(path).Length!=shard.Bytes||Data.FileHash(path,budget)!=shard.Sha256||shard.Split is not("train" or "development"))throw new InvalidDataException("Shard identity/count/split differs.");
+            if(skip<0||skip>shard.Records)throw new InvalidDataException("Shard resume row outside bounds.");
+            VerifyShard(shardIndex,budget);
             using var compressed=File.OpenRead(path);using var gzip=new GZipStream(compressed,CompressionMode.Decompress);
             using var reader=new StreamReader(gzip,new UTF8Encoding(false,true));
             for(long i=0;i<shard.Records;i++)
             {
                 budget.Check();var line=reader.ReadLine()??throw new InvalidDataException("Truncated shard.");
                 if(line.Length>4*1024*1024)throw new InvalidDataException("Corpus row character bound.");
+                if(i<skip)continue; // Previously committed prefix, SHA verified above; gzip EOF still checked.
                 var row=JsonSerializer.Deserialize(line,TrainerJson.Default.TrainingRow)??throw new InvalidDataException("Null corpus record.");
                 Validate(row);if(row.Split!=shard.Split)throw new InvalidDataException("Row/shard split differs.");
                 if(row.Source is not null&&(row.Source.Dataset!=shard.Source||row.Source.Row!=row.SourceRow))throw new InvalidDataException("Row source provenance differs from shard/row identity.");

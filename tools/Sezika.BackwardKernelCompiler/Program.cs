@@ -12,8 +12,8 @@ using ILGPU.Runtime;
 using ILGPU.Runtime.Cuda;
 using Sezika.Kernels;
 
-if(args.Length is < 1 or > 2) throw new ArgumentException("output-directory [maximum-kernels 1..20]");
-string[] names=["Clear","Copy","LinearInput","LinearWeight","NormInput","NormWeight","GatedGelu","ContextProbability","ContextValue","Softmax","AttentionQuery","AttentionKey","Rope","Join","Embedding","MarkerLoss","MarkerInput","MarkerWeight","AdamW","Finite"];
+if(args.Length is < 1 or > 2) throw new ArgumentException("output-directory [maximum-kernels 1..22]");
+string[] names=["Clear","Copy","LinearInput","LinearWeight","NormInput","NormWeight","GatedGelu","ContextProbability","ContextValue","Softmax","AttentionQuery","AttentionKey","Rope","Join","Embedding","MarkerLoss","MarkerInput","MarkerWeight","AdamW","Finite","TiledLinear","AdamWChecked"];
 var maximum=args.Length==2?int.Parse(args[1]):names.Length;
 if(maximum<1||maximum>names.Length)throw new ArgumentException("Kernel count out of range.");
 var directory=Path.GetFullPath(args[0]);Directory.CreateDirectory(directory);
@@ -43,7 +43,7 @@ for(var index=0;index<maximum;index++)
     var bytes=Encoding.ASCII.GetBytes(ptx);File.WriteAllBytes(Path.Combine(directory,name+".ptx"),bytes);
     generated.Append("internal static ReadOnlySpan<byte> ").Append(name).Append(" => new byte[]{");
     for(var b=0;b<bytes.Length;b++){if((b&1023)==0)Check();generated.Append("0x").Append(bytes[b].ToString("X2")).Append(',');}
-    generated.Append("};\n");records.Add(new{name,entry,parameters=parameters.Length,sha256=Convert.ToHexString(SHA256.HashData(bytes))});
+    generated.Append("};\n");records.Add(new{name,entry,parameters=parameters.Length,block_x=name=="TiledLinear"?16:256,block_y=name=="TiledLinear"?16:1,sha256=Convert.ToHexString(SHA256.HashData(bytes))});
     Console.WriteLine($"backward PTX {index+1}/{maximum}: {name}");
 }
 var manifest=JsonSerializer.Serialize(new{schema_version=1,compiler="ILGPU 1.5.3",target="sm_70",ptx_version="7.0",source_sha256=sourceHash,kernels=records,actual_gpu_backward="NOT_RUN"},new JsonSerializerOptions{WriteIndented=true});

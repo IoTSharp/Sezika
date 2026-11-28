@@ -32,7 +32,10 @@ internal sealed record CorpusProfileReceipt(
 }
 internal sealed record CorpusCursorReceipt(
     int SchemaVersion,string RunId,InputIdentity Inputs,long CompletedUpdates,long Epoch,long WithinEpoch,
-    long TrainingRecordsPerEpoch,int PlannedEpochs,string CheckpointReceiptSha256,string ScheduleAlgorithm);
+    long TrainingRecordsPerEpoch,int PlannedEpochs,string CheckpointReceiptSha256,string ScheduleAlgorithm)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public CorpusScheduleCursor? Schedule {get;init;}
+}
 internal sealed record CorpusStageReceipt(
     string Status,string RunId,InputIdentity Inputs,string GpuUuid,int ProcessId,DateTime ProcessStartUtc,
     long InitialUpdates,long CompletedUpdates,long StageRequestedUpdates,long GlobalUpdates,long CompletedEpochs,
@@ -60,6 +63,7 @@ internal sealed record CorpusValidationReceipt(string Status,string RunId,string
 [JsonSerializable(typeof(CorpusLengthReceipt))]
 [JsonSerializable(typeof(CorpusProfileReceipt))]
 [JsonSerializable(typeof(CorpusCursorReceipt))]
+[JsonSerializable(typeof(CorpusScheduleCursor))]
 [JsonSerializable(typeof(CorpusStageReceipt))]
 [JsonSerializable(typeof(CorpusPackageReceipt))]
 [JsonSerializable(typeof(CorpusSchedulerReceipt))]

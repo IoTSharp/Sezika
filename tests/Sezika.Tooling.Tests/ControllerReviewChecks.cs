@@ -46,6 +46,19 @@ internal static class ControllerReviewChecks
             var input = Checkpoint("invalid-accepted", correctSchedule.Replace("\"Accepted\":1", "\"Accepted\":2", StringComparison.Ordinal));
             Reject(() => TaskOperations.VerifyCheckpoint(input, Limit()));
         });
+        var versioned = "{\"SchemaVersion\":2,\"Algorithm\":\"" + TaskOperations.ScheduleAlgorithm +
+            "\",\"Completed\":1,\"TrainingRecordsPerEpoch\":2,\"PlannedEpochs\":1,\"Epoch\":0,\"WithinEpoch\":1," +
+            "\"NextSource\":0,\"Sources\":[{\"Source\":\"simulation\",\"Shard\":0,\"Row\":1,\"Accepted\":1}]}";
+        check("Simulation versioned physical cursor preserves the exact bound digest", () =>
+        {
+            var result = TaskOperations.VerifyCheckpoint(Checkpoint("physical-cursor", versioned), Limit());
+            Assert(result.CompletedUpdates == 1 && result.Status == "PASS_four_file_sha_cursor_only", "A valid physical checkpoint did not pass.");
+        });
+        check("Simulation versioned cursor rejects a physical row outside shard bounds", () =>
+        {
+            var corrupt = versioned.Replace("\"Row\":1", "\"Row\":50001", StringComparison.Ordinal);
+            Reject(() => TaskOperations.VerifyCheckpoint(Checkpoint("physical-row-bounds", corrupt), Limit()));
+        });
         check("Simulation existing STOP preserved before any driver or trainer launch", () =>
         {
             var directory = PathFor("stop"); Directory.CreateDirectory(directory); Write(Path.Combine(directory, "OWNED_BY_SEZIKA_REPOSITORY_TASK"), "simulation\n"); Write(Path.Combine(directory, "STOP"), "human stop retained\n");

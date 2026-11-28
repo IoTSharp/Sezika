@@ -9,7 +9,10 @@ internal sealed record RunPlan(string RunId,string DataRoot,string DataManifestS
     int Seed,int MaximumUpdates,int MaximumTokens,int CheckpointEvery,int ValidationPerSplit,float EncoderRate,float HeadRate,float WeightDecay,
     ulong MaximumOwnedBytes,string ExpectedGpuUuid,bool ExperimentalOnly);
 internal sealed record InputIdentity(string PlanSha256,string DataManifestSha256,string RecordsSha256,string BaseEncoderSha256,string TokenizerSha256,string OrderSha256,string BackwardManifestSha256);
-internal sealed record CheckpointReceipt(int SchemaVersion,string RunId,long CompletedUpdates,InputIdentity Inputs,ModernBertConfig Config,string WeightsSha256,string MomentsSha256);
+internal sealed record CheckpointReceipt(int SchemaVersion,string RunId,long CompletedUpdates,InputIdentity Inputs,ModernBertConfig Config,string WeightsSha256,string MomentsSha256)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? CorpusScheduleSha256 {get;init;}
+}
 internal sealed record PackageReceipt(int SchemaVersion,string RunId,string Method,string SourceCommit,string DatasetCommit,string ModelCommit,
     InputIdentity Inputs,ModernBertConfig Config,long CompletedUpdates,string WeightsSha256,string TokenizerSha256,string CheckpointReceiptSha256,
     string TrainingReportSha256,string License,string CalibrationStatus,bool QualityAccepted,bool AotAccepted);
@@ -40,13 +43,14 @@ internal static class Assets
         }
         var weights=new ModernBertWeights{TokenEmbeddings=Tensor("model.embeddings.tok_embeddings.weight"),EmbeddingNorm=Tensor("model.embeddings.norm.weight"),FinalNorm=Tensor("model.final_norm.weight"),Layers=layers};weights.Validate(config);return weights;
     }
-    internal static string SaveCheckpoint(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget)
+    internal static string SaveCheckpoint(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget,string? corpusScheduleSha256=null)
     {
+        if(corpusScheduleSha256 is not null&&(corpusScheduleSha256.Length!=64||!corpusScheduleSha256.All(char.IsAsciiHexDigit)))throw new InvalidDataException("Invalid corpus schedule SHA.");
         if(Directory.Exists(root))throw new IOException("Checkpoint exists; preserve it.");Directory.CreateDirectory(root);
         var weights=TensorFile.Write(Data.Within(root,"weights.safetensors"),trainer.Parameters,p=>trainer.ReadState(p.Name,FullEncoderStateKind.Weight),budget);
         var moments=trainer.Parameters.SelectMany(p=>new[]{p with{Name="first."+p.Name},p with{Name="second."+p.Name}}).ToArray();
         var optimizer=TensorFile.Write(Data.Within(root,"moments.safetensors"),moments,p=>trainer.ReadState(p.Name[(p.Name.StartsWith("first.",StringComparison.Ordinal)?6:7)..],p.Name.StartsWith("first.",StringComparison.Ordinal)?FullEncoderStateKind.FirstMoment:FullEncoderStateKind.SecondMoment),budget);
-        var receipt=new CheckpointReceipt(1,plan.RunId,trainer.CompletedUpdates,inputs,trainer.Config,weights,optimizer);
+        var receipt=new CheckpointReceipt(1,plan.RunId,trainer.CompletedUpdates,inputs,trainer.Config,weights,optimizer){CorpusScheduleSha256=corpusScheduleSha256};
         // Open/validate headers and payload hashes before the complete marker exists.
         using(var wf=new TensorFile(Data.Within(root,"weights.safetensors"),weights,budget))wf.RequireNames(trainer.Parameters.Select(p=>p.Name));
         using(var mf=new TensorFile(Data.Within(root,"moments.safetensors"),optimizer,budget))mf.RequireNames(moments.Select(p=>p.Name));

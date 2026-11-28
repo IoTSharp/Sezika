@@ -29,6 +29,7 @@ switch (mode)
         Console.OpenStandardOutput().Write(bytes, 0, count);
         return 0;
     case "failure": Console.Error.WriteLine("fixture-failure"); return 7;
+    case "marked-success":
     case "marked-sleep":
         if (args.Length != 2 || !Path.IsPathFullyQualified(args[1])) return 64;
         var markerPending = args[1] + ".pending";
@@ -38,7 +39,14 @@ switch (mode)
             marker.Flush(flushToDisk: true);
         }
         File.Move(markerPending, args[1], false);
-        for (var attempt = 0; attempt < 150 && clock.Elapsed.TotalSeconds < 15; attempt++) Thread.Sleep(100);
+        var hold = mode == "marked-success" ? 3 : 15;
+        for (var attempt = 0; attempt < hold * 10 && clock.Elapsed.TotalSeconds < hold; attempt++)
+        {
+            fixtureCancellation.Token.ThrowIfCancellationRequested();
+            Thread.Sleep(100);
+        }
+        if (mode == "marked-success")
+            Console.WriteLine("fixture-kept-running-after-caller-thread-exit");
         return 0;
     case "fast-tree":
         for (var query = 0; query < 8 && clock.Elapsed.TotalSeconds < 4; query++)

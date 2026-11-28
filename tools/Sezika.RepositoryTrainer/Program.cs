@@ -67,7 +67,7 @@ try
     }
     if(args[0] is "profile-corpus" or "train-corpus")
     {
-        CorpusWorkflow.Run(args[0],Need("--plan"),Need("--output"),options.GetValueOrDefault("--profile"),options.GetValueOrDefault("--resume"),LongNumber("--stage-updates",0,0,800000000),budget,options.GetValueOrDefault("--gpu-uuid"),bool.Parse(options.GetValueOrDefault("--resident","false")),options.GetValueOrDefault("--stop-file"),options.ContainsKey("--checkpoint-every")?Number("--checkpoint-every",0,1,1000000):null);return 0;
+        CorpusWorkflow.Run(args[0],Need("--plan"),Need("--output"),options.GetValueOrDefault("--profile"),options.GetValueOrDefault("--resume"),LongNumber("--stage-updates",0,0,Sezika.Cuda.FullEncoderUpdateLimit.MaximumUpdates),budget,options.GetValueOrDefault("--gpu-uuid"),bool.Parse(options.GetValueOrDefault("--resident","false")),options.GetValueOrDefault("--stop-file"),options.ContainsKey("--checkpoint-every")?Number("--checkpoint-every",0,1,1000000):null);return 0;
     }
     if(args[0]=="validate-corpus")
     {

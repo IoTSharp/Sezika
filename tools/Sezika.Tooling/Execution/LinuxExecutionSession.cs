@@ -223,14 +223,57 @@ internal sealed class LinuxExecutionSession : IExecutionSession
     private readonly string ownershipId;
     private readonly string watchdogCommandLine;
     private readonly int priorSubreaper;
+    private readonly TaskCompletionSource releaseSpawnThread;
     private bool restored, reaped;
     private Stopwatch? cleanupAdmission;
     public int Pid { get; private set; }
     public string Ownership => "linux-process-group-pidfd-subreaper";
-    internal LinuxExecutionSession(ExecutionRequest request, Dictionary<string, string> environment, string ownershipId, string gate, string config)
+    internal static async Task<LinuxExecutionSession> StartAsync(ExecutionRequest request,
+        Dictionary<string, string> environment, string ownershipId, string gate, string config, Budget budget)
+    {
+        budget.Check();
+        var startup = new TaskCompletionSource<LinuxExecutionSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rendezvous = TimeSpan.FromSeconds(Math.Max(.001, budget.RemainingSeconds));
+        var lifetime = TimeSpan.FromSeconds(request.TimeoutSeconds + request.CleanupSeconds + 5);
+        // Linux delivers PR_SET_PDEATHSIG when the specific spawning thread
+        // exits. A ThreadPool continuation can retire during a live payload.
+        var owner = new Thread(() =>
+        {
+            try
+            {
+                var session = new LinuxExecutionSession(request, environment, ownershipId, gate, config, release);
+                if (startup.TrySetResult(session))
+                    _ = release.Task.Wait(lifetime);
+                else
+                {
+                    // A cancelled caller never released the startup gate.
+                    try { session.ReapUnreleasedRoot(); }
+                    finally { session.Dispose(); }
+                }
+            }
+            catch (Exception error)
+            {
+                if (!startup.TrySetException(error))
+                    Console.Error.WriteLine("Linux spawn ownership cleanup: " + error.Message);
+            }
+        }) { IsBackground = true, Name = "Sezika Linux child owner" };
+        owner.Start();
+        try { return await startup.Task.WaitAsync(rendezvous, budget.Cancellation).ConfigureAwait(false); }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            if (startup.TrySetCanceled())
+                throw;
+            return await startup.Task.ConfigureAwait(false);
+        }
+    }
+
+    private LinuxExecutionSession(ExecutionRequest request, Dictionary<string, string> environment, string ownershipId,
+        string gate, string config, TaskCompletionSource releaseSpawnThread)
     {
         if (!Environment.Is64BitProcess || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
             throw new PlatformNotSupportedException("Linux execution supports x64/arm64 libc ABIs.");
+        this.releaseSpawnThread = releaseSpawnThread;
         maximumProcesses = request.MaximumProcesses; this.gate = gate; outputDirectory = request.OutputDirectory;
         this.ownershipId = ownershipId;
         watchdogCommandLine = string.Join('\0', new[] { request.BrokerExecutable! }.Concat(request.WatchdogArgumentPrefix)
@@ -241,17 +284,20 @@ internal sealed class LinuxExecutionSession : IExecutionSession
         try { Start(request, environment, config); }
         catch (Exception error)
         {
-            if (Pid > 0)
-            {
-                ExecutionNative.kill(-Pid, 9);
-                var clock = Stopwatch.StartNew();
-                for (var attempt = 0; attempt < 40 && clock.Elapsed.TotalSeconds < 2; attempt++)
-                {
-                    if (ExecutionNative.waitpid(Pid, out _, 1) == Pid) { reaped = true; break; }
-                    Thread.Sleep(50);
-                }
-            }
+            ReapUnreleasedRoot();
             Dispose(); throw new ExecutionStartupException(error.Message, Pid, Pid == 0 || reaped, error);
+        }
+    }
+    private void ReapUnreleasedRoot()
+    {
+        if (Pid <= 0)
+            return;
+        ExecutionNative.kill(-Pid, 9);
+        var clock = Stopwatch.StartNew();
+        for (var attempt = 0; attempt < 40 && clock.Elapsed.TotalSeconds < 2; attempt++)
+        {
+            if (ExecutionNative.waitpid(Pid, out _, 1) == Pid) { reaped = true; break; }
+            Thread.Sleep(50);
         }
     }
     private static unsafe int ReadSubreaper()
@@ -688,13 +734,19 @@ internal sealed class LinuxExecutionSession : IExecutionSession
     }
     public void Dispose()
     {
-        input?.Dispose(); output?.Dispose(); error?.Dispose();
-        foreach (var handle in pidFds.Values) handle.Dispose();
-        if (!restored)
+        try
         {
-            // The process-wide subreaper setting is changed only under the
-            // executor's serial lease, then restored on every exit path.
-            ExecutionNative.prctl(36, (nuint)priorSubreaper, 0, 0, 0); restored = true;
+            input?.Dispose(); output?.Dispose(); error?.Dispose();
+            foreach (var handle in pidFds.Values) handle.Dispose();
+            if (!restored)
+            {
+                // Restore the process-wide setting under the executor lease.
+                ExecutionNative.prctl(36, (nuint)priorSubreaper, 0, 0, 0); restored = true;
+            }
+        }
+        finally
+        {
+            releaseSpawnThread.TrySetResult();
         }
     }
     private static void Check(int error, string operation) { if (error != 0) throw new Win32Exception(error, operation); }

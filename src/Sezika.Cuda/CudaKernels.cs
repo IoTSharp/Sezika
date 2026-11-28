@@ -9,13 +9,15 @@ internal sealed class CudaKernels : IDisposable
     private readonly IntPtr _attentionScores, _softmax, _attentionContext, _add, _activate, _gatedGelu, _rowBias, _typeEmbeddingAdd;
     private readonly IntPtr _markerCrossEntropy, _markerGradientSgd, _markerUpdateStatus;
     private bool _disposed;
+    private readonly bool _synchronizeEachLaunch;
 
-    internal CudaKernels(CudaDevice device, CancellationToken cancellationToken = default, TrainingCleanup? recovery = null)
+    internal CudaKernels(CudaDevice device, CancellationToken cancellationToken = default, TrainingCleanup? recovery = null, bool synchronizeEachLaunch = true)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(10));
         deadline.Token.ThrowIfCancellationRequested();
         _device = device;
+        _synchronizeEachLaunch = synchronizeEachLaunch;
         var images = new (byte[] Image, string Entry)[]
         {
             (CudaPtx.VectorAdd.ToArray(), GeneratedKernelArtifacts.VectorAddDescriptor.Entry), (CudaPtx.Linear.ToArray(), GeneratedKernelArtifacts.LinearDescriptor.Entry), (CudaPtx.Embedding.ToArray(), GeneratedKernelArtifacts.EmbeddingDescriptor.Entry),
@@ -121,7 +123,7 @@ internal sealed class CudaKernels : IDisposable
             }
             _device.Launch(function, checked((uint)((work + 255L) / 256L)), 1, 256, 1, new ReadOnlySpan<nint>(parameterPointers, arguments.Length));
         }
-        _device.Synchronize();
+        if (_synchronizeEachLaunch) _device.Synchronize();
     }
 
     private void ThrowIfDisposed() { ObjectDisposedException.ThrowIf(_disposed, this); _device.ThrowIfDisposed(); }

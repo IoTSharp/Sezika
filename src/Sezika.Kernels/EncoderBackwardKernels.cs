@@ -27,6 +27,33 @@ public static class EncoderBackwardKernels
         for(int row=0;row<rows;row++) sum+=dy[row*output+o]*x[row*input+feature];
         gradient[i]+=sum;
     }
+
+    // Exactly 16x16 threads. The reduction visits k in its original FP32 order.
+    // mode 0: A * B^T; 1: A * B; 2: C += A^T * B (weight gradient).
+    public static void TiledLinear(ArrayView<float> a, ArrayView<float> b, ArrayView<float> c,
+        int rows, int shared, int columns, int mode)
+    {
+        var left=SharedMemory.Allocate<float>(256);
+        var right=SharedMemory.Allocate<float>(256);
+        int x=Group.IdxX,y=Group.IdxY,rowBase=Grid.IdxY*16,columnBase=Grid.IdxX*16;
+        int row=rowBase+y,column=columnBase+x;float sum=0;
+        for(int start=0;start<shared;start+=16)
+        {
+            if(mode==2)
+                left[x*16+y]=rowBase+x<rows&&start+y<shared?a[(start+y)*rows+rowBase+x]:0;
+            else
+                left[y*16+x]=row<rows&&start+x<shared?a[row*shared+start+x]:0;
+            if(mode==0)
+                right[x*16+y]=columnBase+y<columns&&start+x<shared?b[(columnBase+y)*shared+start+x]:0;
+            else
+                right[y*16+x]=column<columns&&start+y<shared?b[(start+y)*columns+column]:0;
+            Group.Barrier();
+            int stop=XMath.Min(16,shared-start);
+            for(int k=0;k<stop;k++)sum+=left[y*16+k]*right[k*16+x];
+            Group.Barrier();
+        }
+        if(row<rows&&column<columns){int i=row*columns+column;if(mode==2)c[i]+=sum;else c[i]=sum;}
+    }
     public static void NormInput(ArrayView<float> x, ArrayView<float> gamma, ArrayView<float> dy,
         ArrayView<float> dx, ArrayView<float> xhat, int rows, int hidden, float epsilon)
     {
@@ -149,4 +176,19 @@ public static class EncoderBackwardKernels
         for(int i=block*4096;i<stop;i++)if(!(data[i]>=-float.MaxValue&&data[i]<=float.MaxValue))valid=0;
         status[block]=valid;
     }
+
+    // All tensors share one zero-initialized status word on the same stream.
+    // A bad tensor poisons the whole step; the host never publishes partial state.
+    public static void AdamWChecked(ArrayView<float> weights, ArrayView<float> gradient, ArrayView<float> first, ArrayView<float> second,
+        int count, float rate, float beta1, float beta2, float firstCorrection, float secondCorrection, float epsilon, float decay, ArrayView<int> status)
+    {
+        int i=Grid.GlobalIndex.X;if(i>=count)return;
+        float g=gradient[i],w=weights[i],oldM=first[i],oldV=second[i];
+        float m=beta1*oldM+(1-beta1)*g,v=beta2*oldV+(1-beta2)*g*g;
+        float next=w*(1-rate*decay)-rate*(m/firstCorrection)/(XMath.Sqrt(v/secondCorrection)+epsilon);
+        if(!IsFinite(g)||!IsFinite(w)||!IsFinite(oldM)||!IsFinite(oldV)||oldV<0||!IsFinite(m)||!IsFinite(v)||v<0||!IsFinite(next))
+        {Atomic.Or(ref status[0],1);return;}
+        first[i]=m;second[i]=v;weights[i]=next;
+    }
+    private static bool IsFinite(float value)=>value>=-float.MaxValue&&value<=float.MaxValue;
 }

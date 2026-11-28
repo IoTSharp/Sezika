@@ -331,7 +331,7 @@ internal static class CorpusInputAdmission
             foreach (var property in map.EnumerateObject())
             {
                 budget.Check(); Require(result.Count < 2048 && property.Value.ValueKind == JsonValueKind.String, "Source notice limit/type differs.");
-                var name = SafePaths.Relative(property.Name); var sha = property.Value.GetString()!; Sha(sha);
+                var name = SafePaths.Relative(property.Name.Replace('\\', '/')); var sha = property.Value.GetString()!; Sha(sha);
                 Require(result.TryAdd(name, sha), "Duplicate/case-colliding source notice path.");
             }
             return result;
