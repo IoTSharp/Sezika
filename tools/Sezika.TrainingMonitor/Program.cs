@@ -1,0 +1,83 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+if (args is ["full-worker", var fullRoot, var statusPath, var residentTemplate, var prepareTemplate,
+    var predecessor, var bridgeUnit, .. var options])
+{
+    if (options.Length > 1 || options is [not "--manage-fuhai-gpu-services"])
+        throw new ArgumentException("Unknown full-worker option.");
+    using var stop = new CancellationTokenSource();
+    using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+        System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
+        {
+            signal.Cancel = true;
+            stop.Cancel();
+        });
+    return await new FullTrainingWorker(fullRoot, statusPath, residentTemplate, prepareTemplate, predecessor,
+        bridgeUnit, options.Length == 1).RunAsync(stop.Token);
+}
+
+if (args is ["worker", var runRoot, var statusFile, var stage, var predecessorReceipt])
+{
+    using var stop = new CancellationTokenSource();
+    using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+        System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
+        {
+            signal.Cancel = true;
+            stop.Cancel();
+        });
+    return await new TrainingWorker(runRoot, statusFile, stage, predecessorReceipt).RunAsync(stop.Token);
+}
+
+var builder = WebApplication.CreateBuilder(args);
+var status = builder.Configuration["TrainingStatusFile"] ??
+    throw new InvalidOperationException("TrainingStatusFile is required.");
+builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+builder.Services.AddSingleton<HostTelemetry>();
+builder.Services.AddHostedService(services => services.GetRequiredService<HostTelemetry>());
+builder.Services.AddSingleton<TrainingTimeline>();
+builder.Services.AddHostedService(services => services.GetRequiredService<TrainingTimeline>());
+var app = builder.Build();
+app.UsePathBase("/sezika-training");
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    context.Response.Headers.ContentSecurityPolicy =
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    await next(context);
+});
+var web = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+app.MapGet("/", () => Results.File(Path.Combine(web, "index.html"), "text/html; charset=utf-8"));
+app.MapGet("/board.css", () => Results.File(Path.Combine(web, "board.css"), "text/css; charset=utf-8"));
+app.MapGet("/board.js", () => Results.File(Path.Combine(web, "board.js"), "text/javascript; charset=utf-8"));
+app.MapGet("/telemetry", (HostTelemetry telemetry, int? minutes) =>
+    Results.Json(telemetry.Read(minutes ?? 60), HostTelemetryJson.Default.HostTelemetryResponse));
+app.MapGet("/training-history", (TrainingTimeline timeline, int? minutes) =>
+    Results.Json(timeline.Read(minutes ?? 60), TrainingTimelineJson.Default.TrainingTimelineResponse));
+app.MapGet("/status", async (CancellationToken token) =>
+{
+    try
+    {
+        await using var file = new FileStream(status, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (file.Length > 64 * 1024)
+            return Results.StatusCode(503);
+        var value = await JsonSerializer.DeserializeAsync(file, MonitorJson.Default.TrainingStatus, token);
+        return value is null ? Results.StatusCode(503) : Results.Json(value, MonitorJson.Default.TrainingStatus);
+    }
+    catch (IOException) { return Results.StatusCode(503); }
+    catch (JsonException) { return Results.StatusCode(503); }
+});
+await app.RunAsync();
+return 0;
+
+internal sealed record TrainingStatus(string State, DateTimeOffset UpdatedUtc, long Updates, long Saved,
+    long Goal, long Global, int Attempt, double? Loss, int? Tokens, double? ElapsedSeconds,
+    TrainingPoint[] Recent, string Services, ServiceReadback? ServiceReadback = null,
+    long? Verified = null, DateTimeOffset? DeadlineUtc = null, long? StageEnd = null);
+internal sealed record TrainingPoint(long Update, double Loss, int Tokens, double ElapsedSeconds);
+internal sealed record ServiceReadback(string Hearon, string Tomur, string Translation, string Asr);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(TrainingStatus))]
+internal sealed partial class MonitorJson : JsonSerializerContext;

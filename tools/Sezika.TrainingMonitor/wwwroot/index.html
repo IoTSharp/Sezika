@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>福海 GPU 训练 · Sezika</title>
+  <link rel="stylesheet" href="./board.css">
+  <script src="./board.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true"></span> Sezika</div>
+      <time id="clock">等待服务器</time>
+    </header>
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-title">
+        <h1 id="title">福海 GPU 训练</h1>
+        <p>RTX 4090 · 全参数训练</p>
+      </div>
+      <div id="state" class="state" role="status">正在连接</div>
+      <div class="step-label">全量训练进度</div>
+      <div class="steps"><span id="step">—</span><small> / <span id="goal">—</span></small></div>
+      <progress id="bar" max="1" value="0" aria-label="全量训练进度"></progress>
+      <p id="global" class="global"></p>
+    </section>
+    <dl class="timing">
+      <div>
+        <dt>已训练时长</dt>
+        <dd id="elapsed">—</dd>
+        <dd id="elapsed-basis" class="detail">全量任务启动至今，含段间等待</dd>
+      </div>
+      <div>
+        <dt>预计剩余训练时间</dt>
+        <dd id="remaining">—</dd>
+        <dd id="eta" class="detail">等待训练数据</dd>
+      </div>
+      <div>
+        <dt>近期训练速度</dt>
+        <dd id="rate">—</dd>
+        <dd id="rate-basis" class="detail">等待进度样本</dd>
+      </div>
+    </dl>
+    <dl class="metrics">
+      <div><dt>已落盘步数</dt><dd id="saved">—</dd></div>
+      <div><dt>已校验断点</dt><dd id="verified">—</dd></div>
+      <div><dt>最新训练损失（Loss）</dt><dd id="loss">—</dd></div>
+      <div><dt>最近序列长度</dt><dd id="tokens">—</dd></div>
+    </dl>
+
+    <section class="history" aria-labelledby="history-title">
+      <div class="history-head">
+        <div>
+          <h2 id="history-title">训练与资源时间线</h2>
+          <p class="description">横轴均为北京时间。采样中断处保留空白。</p>
+        </div>
+        <label class="range" for="range">时间范围
+          <select id="range">
+            <option value="30">最近 30 分钟</option>
+            <option value="60" selected>最近 1 小时</option>
+            <option value="360">最近 6 小时</option>
+            <option value="1440">最近 24 小时</option>
+          </select>
+        </label>
+      </div>
+
+      <figure>
+        <figcaption>
+          <h3>资源使用率</h3>
+          <p class="description">纵轴为百分比。GPU 使用率为 RTX 4090 的计算活动比例，显存占用率为已用显存占总显存的比例。CPU 占用率汇总全机逻辑核，内存使用率按总内存减去可用内存计算。</p>
+        </figcaption>
+        <ul class="series resource-series" aria-label="资源曲线图例">
+          <li class="gpu"><span>GPU 使用率</span><output id="gpu">—</output></li>
+          <li class="vram"><span>显存占用率</span><output id="vram">—</output><small id="vram-capacity"></small></li>
+          <li class="cpu"><span>CPU 占用率</span><output id="cpu">—</output></li>
+          <li class="ram"><span>内存使用率</span><output id="ram">—</output><small id="ram-capacity"></small></li>
+        </ul>
+        <canvas id="resources-chart" role="img" aria-label="GPU、显存、CPU 和内存使用率随时间变化" aria-describedby="resources-readout plot-instructions" tabindex="0"></canvas>
+        <p id="resources-readout" class="readout">等待资源采样</p>
+      </figure>
+
+      <figure>
+        <figcaption>
+          <h3>训练进度</h3>
+          <p class="description">纵轴为全量任务的累计 AdamW 更新步数。断点恢复时，累计步数可能回到最近一次落盘的位置。</p>
+        </figcaption>
+        <ul class="series" aria-label="进度曲线图例">
+          <li class="updates"><span>已完成更新</span></li>
+          <li class="saved"><span>已落盘断点</span></li>
+          <li class="verified"><span>已校验断点</span></li>
+        </ul>
+        <canvas id="progress-chart" role="img" aria-label="已完成、已落盘和已校验的累计训练步数随时间变化" aria-describedby="progress-readout plot-instructions" tabindex="0"></canvas>
+        <p id="progress-readout" class="readout">等待进度采样</p>
+      </figure>
+
+      <figure>
+        <figcaption>
+          <h3>训练损失（Loss）</h3>
+          <p class="description">原看板的曲线是训练损失。纵轴为训练样本的软标签交叉熵，无单位。横轴为采样时间，历史点的时间由进程启动时间和日志耗时推算。</p>
+        </figcaption>
+        <ul class="series" aria-label="训练损失曲线图例">
+          <li class="loss"><span>训练损失（Loss）</span></li>
+        </ul>
+        <canvas id="loss-chart" role="img" aria-label="训练损失随观测时间变化" aria-describedby="loss-readout plot-instructions" tabindex="0"></canvas>
+        <p id="loss-readout" class="readout">等待训练损失采样</p>
+      </figure>
+      <p id="plot-instructions" class="chart-tip">悬停或轻触曲线可查看采样。键盘聚焦图表后，使用左右方向键查看相邻采样。</p>
+      <p id="services"></p>
+    </section>
+  </main>
+</body>
+</html>
