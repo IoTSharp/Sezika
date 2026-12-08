@@ -5,20 +5,23 @@ using Sezika.Cuda;
 namespace Sezika.RepositoryTrainer;
 
 // Hardware candidacy is separate from actual PTX/forward/backward qualification.
-// The 4090 route still needs a fresh full-shape corpus profile on the pinned GPU.
+// Each admitted candidate still needs a fresh full-shape corpus profile on the pinned GPU.
 internal static class GpuAdmission
 {
     private const ulong GiB=1024UL*1024*1024;
     private const ulong MaximumOwnedBytes=24*GiB;
     private static bool Is4090(CudaDeviceInfo info)=>info.Name=="NVIDIA GeForce RTX 4090";
+    private static bool IsA6000(CudaDeviceInfo info)=>info.Name=="NVIDIA RTX A6000";
+    private static bool RequiresFullShapeProfile(CudaDeviceInfo info)=>Is4090(info)||IsA6000(info);
 
     internal static void RequireDevice(CudaDeviceInfo info,string uuid)
     {
-        var existing5090=info.Name.IndexOf("5090",StringComparison.OrdinalIgnoreCase)>=0;
-        var candidate4090=Is4090(info)&&info.ComputeCapabilityMajor==8&&info.ComputeCapabilityMinor==9;
+        var existing5090=info.Name.IndexOf("5090",StringComparison.OrdinalIgnoreCase)>=0&&info.DriverVersion>=12080;
+        var candidate4090=Is4090(info)&&info.ComputeCapabilityMajor==8&&info.ComputeCapabilityMinor==9&&info.DriverVersion>=12080;
+        var candidateA6000=IsA6000(info)&&info.ComputeCapabilityMajor==8&&info.ComputeCapabilityMinor==6&&info.DriverVersion>=12040;
         if(uuid.Length!=32||!uuid.All(char.IsAsciiHexDigit)||info.Uuid!=uuid||
-            (!existing5090&&!candidate4090)||info.TotalMemoryBytes<30*GiB||info.DriverVersion<12080)
-            throw new InvalidDataException("Pinned GPU requires RTX5090 or candidate RTX4090/CC8.9, at least30GiB, CUDA Driver12.8 and exact UUID; ordinary24GiB GPUs are not admitted.");
+            (!existing5090&&!candidate4090&&!candidateA6000)||info.TotalMemoryBytes<30*GiB)
+            throw new InvalidDataException($"Pinned GPU requires RTX5090, candidate RTX4090/CC8.9 with CUDA Driver12.8, or candidate RTX A6000/CC8.6 with CUDA Driver12.4, at least30GiB, and exact UUID; actual name={info.Name},uuid={info.Uuid},driver={info.DriverVersion},cc={info.ComputeCapabilityMajor}.{info.ComputeCapabilityMinor},memory={info.TotalMemoryBytes}.");
     }
 
     internal static void RequireMemory(ulong freeBytes,ulong ownedBytes)
@@ -28,22 +31,22 @@ internal static class GpuAdmission
     }
 
     internal static int ProfileMaximumTokens(CudaDeviceInfo info,int planMaximum,int longestTokens)=>
-        Is4090(info)?planMaximum:longestTokens;
+        RequiresFullShapeProfile(info)?planMaximum:longestTokens;
 
     internal static void SaveProfileBinding(string output,CorpusRunPlan plan,CudaDeviceInfo info,ulong baselineFreeBytes,RunBudget budget)
     {
-        if(!Is4090(info))return;
+        if(!RequiresFullShapeProfile(info))return;
         RequireDevice(info,info.Uuid);RequireMemory(baselineFreeBytes,plan.MaximumOwnedBytes);
         var profilePath=Data.Within(output,"profile.json");var profile=Assets.Read(profilePath,CorpusWorkflowJson.Default.CorpusProfileReceipt);
         if(profile.MaximumTokensTested!=plan.MaximumTokens||profile.PeakOwnedBytes>plan.MaximumOwnedBytes)
-            throw new InvalidDataException("Candidate4090 profile did not cover the full declared shape within the owned memory ceiling.");
+            throw new InvalidDataException("Candidate GPU profile did not cover the full declared shape within the owned memory ceiling.");
         Data.WriteNew(Data.Within(output,"gpu-admission.json"),new GpuProfileBindingReceipt(1,"PASS_real_corpus_GPU_profile_binding_only",
             Data.FileHash(profilePath,budget),info,baselineFreeBytes,plan.MaximumOwnedBytes,profile.MaximumTokensTested),GpuAdmissionJson.Default.GpuProfileBindingReceipt);
     }
 
     internal static void RequireProfile(string profilePath,CorpusRunPlan plan,CorpusProfileReceipt profile,CudaDeviceInfo info,RunBudget budget)
     {
-        if(!Is4090(info))return;
+        if(!RequiresFullShapeProfile(info))return;
         var bindingPath=Data.Within(Path.GetDirectoryName(Path.GetFullPath(profilePath))!,"gpu-admission.json");
         var binding=Assets.Read(bindingPath,GpuAdmissionJson.Default.GpuProfileBindingReceipt);
         RequireBinding(binding,Data.FileHash(profilePath,budget),info,plan.MaximumOwnedBytes,plan.MaximumTokens,profile.MaximumTokensTested);
@@ -55,7 +58,7 @@ internal static class GpuAdmission
         if(binding.SchemaVersion!=1||binding.Status!="PASS_real_corpus_GPU_profile_binding_only"||binding.ProfileSha256!=profileSha||
             binding.Device!=info||binding.MaximumOwnedBytes!=owned||binding.MaximumTokensTested!=maximum||tested!=maximum||
             binding.BaselineFreeBytes>info.TotalMemoryBytes)
-            throw new InvalidDataException("Candidate4090 requires an exact device/driver/architecture/memory-bound full-shape corpus profile.");
+            throw new InvalidDataException("Candidate GPU requires an exact device/driver/architecture/memory-bound full-shape corpus profile.");
         RequireMemory(binding.BaselineFreeBytes,owned);
     }
 
@@ -71,6 +74,10 @@ internal static class GpuAdmission
         }
         Accept(()=>RequireDevice(gpu,uuid));
         Accept(()=>RequireDevice(gpu with{Name="NVIDIA GeForce RTX 5090",ComputeCapabilityMajor=12,ComputeCapabilityMinor=0,TotalMemoryBytes=32*GiB},uuid));
+        var a6000=new CudaDeviceInfo("NVIDIA RTX A6000",12040,8,6,48*GiB){Uuid=new string('2',32)};
+        Accept(()=>RequireDevice(a6000,a6000.Uuid));
+        Reject(()=>RequireDevice(a6000 with{ComputeCapabilityMinor=9},a6000.Uuid));
+        Reject(()=>RequireDevice(a6000 with{DriverVersion=12039},a6000.Uuid));
         Reject(()=>RequireDevice(gpu with{TotalMemoryBytes=24*GiB},uuid));
         Reject(()=>RequireDevice(gpu with{ComputeCapabilityMajor=9},uuid));
         Reject(()=>RequireDevice(gpu with{ComputeCapabilityMinor=0},uuid));
@@ -95,7 +102,7 @@ internal static class GpuAdmission
         Reject(()=>RequireBinding(binding,sha,gpu,24*GiB,8192,7773));
         Reject(()=>RequireBinding(binding with{BaselineFreeBytes=25*GiB-1},sha,gpu,24*GiB,8192,8192));
         Reject(()=>RequireBinding(binding with{BaselineFreeBytes=49*GiB},sha,gpu,24*GiB,8192,8192));
-        Accept(()=>{if(ProfileMaximumTokens(gpu,8192,7773)!=8192||ProfileMaximumTokens(gpu with{Name="NVIDIA GeForce RTX 5090"},8192,7773)!=7773)throw new InvalidDataException("Candidate/full shape and legacy shape boundaries differ.");});
+        Accept(()=>{if(ProfileMaximumTokens(gpu,8192,7773)!=8192||ProfileMaximumTokens(gpu with{Name="NVIDIA GeForce RTX 5090"},8192,7773)!=7773||ProfileMaximumTokens(a6000,8192,7773)!=8192)throw new InvalidDataException("Candidate/full shape and legacy shape boundaries differ.");});
         return checks;
     }
 }
