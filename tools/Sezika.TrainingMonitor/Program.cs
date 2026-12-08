@@ -1,5 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Encodings.Web;
+
+NativeTrainingRequest? nativeTraining = null;
 
 if (args is ["full-worker", var fullRoot, var statusPath, var residentTemplate, var prepareTemplate,
     var predecessor, var bridgeUnit, .. var options])
@@ -28,14 +31,36 @@ if (args is ["windows-native-worker", var requestPath])
     return await NativeTrainingWorker.RunAsync(requestPath!, stop.Token);
 }
 
+if (args is ["windows-native-host", var hostRequestPath, .. var webArgs])
+{
+    using var admission = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    nativeTraining = await NativeTrainingWorker.LoadValidatedRequest(hostRequestPath, admission.Token);
+    args = webArgs;
+}
+
 var builder = WebApplication.CreateBuilder(args);
-var status = builder.Configuration["TrainingStatusFile"] ??
+var status = nativeTraining?.StatusFile ?? builder.Configuration["TrainingStatusFile"] ??
     throw new InvalidOperationException("TrainingStatusFile is required.");
+if (nativeTraining is not null)
+{
+    builder.Configuration["TrainingStatusFile"] = status;
+    builder.Configuration["TrainingTelemetryDirectory"] = Path.Combine(Path.GetDirectoryName(status)!, "telemetry");
+    builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(210));
+}
+var trainingDisplayName = builder.Configuration["TrainingDisplayName"] ?? "福海 GPU 训练";
+var trainingDisplaySubtitle = builder.Configuration["TrainingDisplaySubtitle"] ?? "RTX 4090 · 全参数训练";
+var gpuDisplayName = builder.Configuration["GpuDisplayName"] ?? "RTX 4090";
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 builder.Services.AddSingleton<HostTelemetry>();
 builder.Services.AddHostedService(services => services.GetRequiredService<HostTelemetry>());
 builder.Services.AddSingleton<TrainingTimeline>();
 builder.Services.AddHostedService(services => services.GetRequiredService<TrainingTimeline>());
+if (nativeTraining is not null)
+{
+    builder.Services.AddSingleton(nativeTraining);
+    builder.Services.AddSingleton<NativeTrainingHostedService>();
+    builder.Services.AddHostedService(services => services.GetRequiredService<NativeTrainingHostedService>());
+}
 var app = builder.Build();
 app.UsePathBase("/sezika-training");
 app.Use(async (context, next) =>
@@ -47,7 +72,14 @@ app.Use(async (context, next) =>
     await next(context);
 });
 var web = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-app.MapGet("/", () => Results.File(Path.Combine(web, "index.html"), "text/html; charset=utf-8"));
+app.MapGet("/", () =>
+{
+    var html = File.ReadAllText(Path.Combine(web, "index.html"))
+        .Replace("{{TRAINING_DISPLAY_NAME}}", HtmlEncoder.Default.Encode(trainingDisplayName), StringComparison.Ordinal)
+        .Replace("{{TRAINING_DISPLAY_SUBTITLE}}", HtmlEncoder.Default.Encode(trainingDisplaySubtitle), StringComparison.Ordinal)
+        .Replace("{{GPU_DISPLAY_NAME}}", HtmlEncoder.Default.Encode(gpuDisplayName), StringComparison.Ordinal);
+    return Results.Content(html, "text/html; charset=utf-8");
+});
 app.MapGet("/board.css", () => Results.File(Path.Combine(web, "board.css"), "text/css; charset=utf-8"));
 app.MapGet("/board.js", () => Results.File(Path.Combine(web, "board.js"), "text/javascript; charset=utf-8"));
 app.MapGet("/telemetry", (HostTelemetry telemetry, int? minutes) =>
@@ -56,6 +88,11 @@ app.MapGet("/training-history", (TrainingTimeline timeline, int? minutes) =>
     Results.Json(timeline.Read(minutes ?? 60), TrainingTimelineJson.Default.TrainingTimelineResponse));
 app.MapGet("/status", async (CancellationToken token) =>
 {
+    if (nativeTraining is not null)
+    {
+        var current = app.Services.GetRequiredService<NativeTrainingHostedService>().Current;
+        return current is null ? Results.StatusCode(503) : Results.Json(current, MonitorJson.Default.TrainingStatus);
+    }
     try
     {
         await using var file = new FileStream(status, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>福海 GPU 训练 · Sezika</title>
+  <title>{{TRAINING_DISPLAY_NAME}} · Sezika</title>
   <link rel="stylesheet" href="./board.css">
   <script src="./board.js" defer></script>
 </head>
@@ -15,8 +15,8 @@
     </header>
     <section class="hero" aria-labelledby="title">
       <div class="hero-title">
-        <h1 id="title">福海 GPU 训练</h1>
-        <p>RTX 4090 · 全参数训练</p>
+        <h1 id="title">{{TRAINING_DISPLAY_NAME}}</h1>
+        <p>{{TRAINING_DISPLAY_SUBTITLE}}</p>
       </div>
       <div id="state" class="state" role="status">正在连接</div>
       <div class="step-label">全量训练进度</div>
@@ -40,6 +40,11 @@
         <dd id="rate">—</dd>
         <dd id="rate-basis" class="detail">等待进度样本</dd>
       </div>
+      <div>
+        <dt>平均每条耗时</dt>
+        <dd id="per-record">—</dd>
+        <dd id="per-record-basis" class="detail">一条记录对应一次更新</dd>
+      </div>
     </dl>
     <dl class="metrics">
       <div><dt>已落盘步数</dt><dd id="saved">—</dd></div>
@@ -47,6 +52,7 @@
       <div><dt>最新训练损失（Loss）</dt><dd id="loss">—</dd></div>
       <div><dt>最近序列长度</dt><dd id="tokens">—</dd></div>
     </dl>
+    <p id="sample-detail" class="sample-detail" aria-live="polite">等待训练采样</p>
 
     <section class="history" aria-labelledby="history-title">
       <div class="history-head">
@@ -67,7 +73,7 @@
       <figure>
         <figcaption>
           <h3>资源使用率</h3>
-          <p class="description">纵轴为百分比。GPU 使用率为 RTX 4090 的计算活动比例，显存占用率为已用显存占总显存的比例。CPU 占用率汇总全机逻辑核，内存使用率按总内存减去可用内存计算。</p>
+          <p class="description">纵轴为百分比。GPU 使用率为 {{GPU_DISPLAY_NAME}} 的计算活动比例，显存占用率为已用显存占总显存的比例。CPU 占用率汇总全机逻辑核，内存使用率按总内存减去可用内存计算。</p>
         </figcaption>
         <ul class="series resource-series" aria-label="资源曲线图例">
           <li class="gpu"><span>GPU 使用率</span><output id="gpu">—</output></li>

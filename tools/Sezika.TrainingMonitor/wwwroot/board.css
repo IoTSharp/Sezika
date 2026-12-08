@@ -33,7 +33,7 @@ progress::-webkit-progress-bar { background: #414536; }
 progress::-webkit-progress-value { background: var(--accent); }
 progress::-moz-progress-bar { background: var(--accent); }
 .global { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
-.timing { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--line); margin: 5px 0 0; }
+.timing { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--line); margin: 5px 0 0; }
 .timing div { padding: 18px 14px 16px; }
 .timing div + div { border-inline-start: 1px solid var(--line); }
 .timing dd { font-size: clamp(21px, 3.4vw, 33px); font-weight: 700; }
@@ -70,6 +70,7 @@ canvas:focus-visible, select:focus-visible { outline: 2px solid #bde88b; outline
 .readout { min-height: 1.5em; margin: 3px 0 0; }
 .chart-tip { margin: 5px 0 0; }
 #services { margin: 18px 0 0; min-height: 1.25em; }
+.sample-detail { color: var(--muted); font-size: 12px; line-height: 1.55; margin: -16px 0 28px; min-height: 1.5em; }
 @media (max-width: 630px) {
   header { min-height: 55px; }
   .hero .state { position: static; margin-top: 14px; }
@@ -78,7 +79,8 @@ canvas:focus-visible, select:focus-visible { outline: 2px solid #bde88b; outline
   .metrics div:nth-child(3) { border-inline-start: 0; }
   .metrics div:nth-child(n+3) { border-block-start: 1px solid var(--line); }
   .timing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .timing div:nth-child(3) { grid-column: 1 / -1; border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  .timing div:nth-child(3), .timing div:nth-child(4) { border-block-start: 1px solid var(--line); }
+  .timing div:nth-child(3) { border-inline-start: 0; }
   .timing div, .metrics div { padding-inline: 7px; }
   .history-head { flex-wrap: wrap; gap: 10px; }
   .resource-series { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; }

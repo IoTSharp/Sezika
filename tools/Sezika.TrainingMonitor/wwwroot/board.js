@@ -14,8 +14,10 @@ const calendar = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
 const states = {
-  preparing: '准备中', training: '训练中', resuming: '恢复断点',
-  validating: '独立验证', complete: '全量训练完成', partial: '暂停 · 保留断点', stale: '更新暂不可用'
+  preparing: '准备中', starting: '正在启动训练', training: '训练中', resuming: '恢复断点',
+  validating: '独立验证', complete: '全量训练完成', 'stage-complete': '当前阶段已完成',
+  partial: '暂停 · 保留断点', cancelled: '训练已停止', failed: '训练异常退出',
+  timeout: '达到阶段时限', stale: '更新暂不可用'
 };
 const rateStates = {
   collecting: '正在收集有效进度样本', stale: '近期进度已过期',
@@ -68,6 +70,11 @@ function duration(seconds) {
   if (hours) return hours + ' 小时 ' + remainder + ' 分';
   if (minutes) return minutes + ' 分';
   return Math.floor(seconds) + ' 秒';
+}
+
+function perRecord(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  return decimal.format(seconds) + ' 秒/条';
 }
 
 function displayPercent(value) {
@@ -298,6 +305,14 @@ function renderStatus() {
   el('verified').textContent = Number.isFinite(status.verified) ? number.format(status.verified) : '—';
   el('loss').textContent = Number.isFinite(status.loss) ? status.loss.toFixed(5) : '—';
   el('tokens').textContent = Number.isFinite(status.tokens) ? number.format(status.tokens) + ' tokens' : '—';
+  const recent = Array.isArray(status.recent) ? status.recent.filter(point =>
+    Number.isFinite(point.update) && Number.isFinite(point.tokens) && Number.isFinite(point.loss)) : [];
+  const sample = recent.at(-1);
+  el('sample-detail').textContent = sample ?
+    '最近采样 · 第 ' + number.format(sample.update) + ' 步 · ' + number.format(sample.tokens) +
+      ' tokens · Loss ' + sample.loss.toFixed(5) +
+      (Number.isFinite(sample.elapsedSeconds) ? ' · 日志累计 ' + duration(sample.elapsedSeconds) : '') :
+    '当前状态没有可用的训练采样';
   const health = status.serviceReadback;
   const detail = health ? ' · Hearon ' + health.hearon + ' · Tomur ' + health.tomur +
     ' · 翻译 ' + health.translation + ' · ASR ' + health.asr : '';
@@ -330,6 +345,10 @@ function renderTiming() {
   el('rate-basis').textContent = hasRate ?
     '近 ' + duration(history.rateWindowSeconds) + ' 推进 ' +
     number.format(history.rateWindowUpdates) + ' 步' + (source ? ' · ' + source : '') : rateState;
+  el('per-record').textContent = hasRate ? perRecord(1 / history.updatesPerSecond) : '—';
+  el('per-record-basis').textContent = hasRate ?
+    '按近窗平均速度估算 · ' + number.format(history.rateWindowUpdates) + ' 条样本' :
+    '一条记录对应一次更新';
 }
 
 async function fetchJson(path, signal) {

@@ -34,6 +34,22 @@ $dotnet = 'C:\Program Files\dotnet\dotnet.exe'
 
 `Sezika.TrainingMonitor.exe windows-native-worker <request.json>` 只接受本机 Windows `.exe`，并拒绝请求中的 WSL、Docker、Linux 路径和 `libcuda.so`。状态文件必须位于同一个本地训练根目录下。
 
+正式运行使用同一进程托管训练和看板。
+
+```powershell
+& 'C:\ProgramData\Sezika\fuhai-windows-native\integrated\Sezika.TrainingMonitor.exe' `
+  windows-native-host `
+  'C:\ProgramData\Sezika\fuhai-windows-native\stage-000001\request.json' `
+  --urls 'http://127.0.0.1:18081' `
+  --TrainingDisplayName '正大 A6000 GPU 训练' `
+  --TrainingDisplaySubtitle 'NVIDIA RTX A6000' `
+  --GpuDisplayName 'NVIDIA RTX A6000' `
+  --HostTelemetryGpuUuid 'GPU-<uuid>' `
+  --HostTelemetryNvidiaSmi 'C:\Windows\System32\nvidia-smi.exe'
+```
+
+这个模式由同一个进程启动 trainer、原子写入 status、维护 timeline 和提供 HTTP 页面。页面的 `/status`、`/training-history` 和资源接口读取当前 request 对应的训练状态。
+
 下面是单阶段请求的结构。`Arguments` 绑定一条已经固定 plan、profile、输入和断点身份的 C# `RepositoryTrainer.exe` 命令。
 
 ```json
