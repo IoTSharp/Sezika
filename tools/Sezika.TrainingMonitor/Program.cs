@@ -62,7 +62,6 @@ if (nativeTraining is not null)
     builder.Services.AddHostedService(services => services.GetRequiredService<NativeTrainingHostedService>());
 }
 var app = builder.Build();
-app.UsePathBase("/sezika-training");
 app.Use(async (context, next) =>
 {
     context.Response.Headers.CacheControl = "no-store";
