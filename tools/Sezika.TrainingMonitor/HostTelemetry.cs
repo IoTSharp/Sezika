@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -15,30 +16,34 @@ internal sealed record HostTelemetryResponse(int SampleIntervalSeconds, DateTime
 [JsonSerializable(typeof(HostTelemetryResponse))]
 internal sealed partial class HostTelemetryJson : JsonSerializerContext;
 
-internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTelemetry> logger) : IHostedService
+internal sealed partial class HostTelemetry(IConfiguration configuration, ILogger<HostTelemetry> logger) : IHostedService
 {
     private const int IntervalSeconds = 15;
     private const int MaximumSamples = 24 * 60 * 60 / IntervalSeconds;
     private const int MaximumJournalBytes = 2 * 1024 * 1024;
-    private const string NvidiaSmi = "/usr/bin/nvidia-smi";
+    private const string LinuxNvidiaSmi = "/usr/bin/nvidia-smi";
     private const string DefaultGpuUuid = "GPU-e786e313-bc92-a63d-a833-f4e48cbafb66";
     private readonly object gate = new();
     private readonly Queue<HostTelemetrySample> samples = new();
     private readonly DateOnly?[] journalDates = new DateOnly?[2];
     private readonly CancellationTokenSource stop = new();
-    private readonly string gpuUuid = configuration["HostTelemetryGpuUuid"] ?? DefaultGpuUuid;
+    private readonly string gpuUuid = configuration["HostTelemetryGpuUuid"] ??
+        Environment.GetEnvironmentVariable("SEZIKA_GPU_UUID") ??
+        (OperatingSystem.IsWindows() ? string.Empty : DefaultGpuUuid);
+    private readonly string nvidiaSmi = configuration["HostTelemetryNvidiaSmi"] ??
+        Environment.GetEnvironmentVariable("SEZIKA_NVIDIA_SMI") ??
+        (OperatingSystem.IsWindows() ? "nvidia-smi.exe" : LinuxNvidiaSmi);
     private readonly string? directory = configuration["TrainingTelemetryDirectory"] ??
         Environment.GetEnvironmentVariable("STATE_DIRECTORY");
     private Timer? timer;
     private Task sampling = Task.CompletedTask;
     private CpuTicks? priorCpu;
+    private CpuTicks? priorWindowsCpu;
     private DateTimeOffset? lastSampleUtc;
     private bool stopping;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!OperatingSystem.IsLinux())
-            return Task.CompletedTask;
         using var restore = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         restore.CancelAfter(TimeSpan.FromSeconds(5));
         try { RestoreHistory(restore.Token); }
@@ -117,6 +122,8 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
 
     private double? CollectCpu()
     {
+        if (OperatingSystem.IsWindows())
+            return CollectWindowsCpu();
         try
         {
             using var file = File.OpenText("/proc/stat");
@@ -155,8 +162,30 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
         }
     }
 
+    private double? CollectWindowsCpu()
+    {
+        if (!GetSystemTimes(out var idle, out var kernel, out var user))
+            return null;
+        var current = new CpuTicks(kernel.Value + user.Value, kernel.Value + user.Value - idle.Value);
+        var previous = priorWindowsCpu;
+        priorWindowsCpu = current;
+        if (previous is not { } old || current.Total <= old.Total || current.Busy < old.Busy)
+            return null;
+        var elapsed = current.Total - old.Total;
+        var busy = current.Busy - old.Busy;
+        return busy <= elapsed ? Math.Round(100d * busy / elapsed, 2) : null;
+    }
+
     private (long? UsedKiB, long? TotalKiB) CollectRam()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+            return GlobalMemoryStatusEx(ref status)
+                ? ((long)((status.TotalPhysical - status.AvailablePhysical) / 1024),
+                    (long)(status.TotalPhysical / 1024))
+                : default;
+        }
         try
         {
             long? total = null;
@@ -189,7 +218,7 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
 
     private async Task<(double? Percent, long? UsedMiB, long? TotalMiB)> CollectGpu(CancellationToken token)
     {
-        if (!File.Exists(NvidiaSmi) || gpuUuid.Length != 40 ||
+        if (gpuUuid.Length != 40 ||
             !gpuUuid.StartsWith("GPU-", StringComparison.Ordinal) ||
             !Guid.TryParseExact(gpuUuid[4..], "D", out var uuid))
             return default;
@@ -200,7 +229,7 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
         limit.CancelAfter(TimeSpan.FromSeconds(4));
         try
         {
-            var info = new ProcessStartInfo(NvidiaSmi)
+            var info = new ProcessStartInfo(nvidiaSmi)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -213,7 +242,7 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
             if (process is null)
                 return default;
             logger.LogDebug("Started GPU sampler PID {Pid} parent {Parent} at {StartedUtc} {Executable} {Arguments}",
-                process.Id, Environment.ProcessId, DateTimeOffset.UtcNow, NvidiaSmi, string.Join(' ', info.ArgumentList));
+                process.Id, Environment.ProcessId, DateTimeOffset.UtcNow, nvidiaSmi, string.Join(' ', info.ArgumentList));
             try
             {
                 var stdout = new char[1024];
@@ -333,6 +362,37 @@ internal sealed class HostTelemetry(IConfiguration configuration, ILogger<HostTe
 
     private static double? Percent(long? used, long? total) =>
         used is >= 0 && total is > 0 && used <= total ? Math.Round(100d * used.Value / total.Value, 2) : null;
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetSystemTimes(out SystemFileTime idle, out SystemFileTime kernel, out SystemFileTime user);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct SystemFileTime
+    {
+        private readonly uint low;
+        private readonly uint high;
+
+        internal ulong Value => ((ulong)high << 32) | low;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus
+    {
+        internal uint Length;
+        internal uint MemoryLoad;
+        internal ulong TotalPhysical;
+        internal ulong AvailablePhysical;
+        internal ulong TotalPageFile;
+        internal ulong AvailablePageFile;
+        internal ulong TotalVirtual;
+        internal ulong AvailableVirtual;
+        internal ulong AvailableExtendedVirtual;
+    }
 
     private readonly record struct CpuTicks(ulong Total, ulong Busy);
 }

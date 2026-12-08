@@ -38,8 +38,8 @@ internal sealed partial class FullTrainingWorker(
 
     internal async Task<int> RunAsync(CancellationToken shutdown)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Full training coordination requires systemd on Linux.");
+        if (!OperatingSystem.IsLinux() && !(OperatingSystem.IsWindows() && !manageServices))
+            throw new PlatformNotSupportedException("Full training coordination requires Linux services or Windows native mode with service management disabled.");
         using var guard = new FileStream(Path.Combine(root, "full-training.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
@@ -132,9 +132,14 @@ internal sealed partial class FullTrainingWorker(
     private async Task Initialize(CancellationToken token)
     {
         RequireExactPath(root);
-        if (!Regex.IsMatch(bridgeUnit, @"^[a-z0-9-]{1,96}\.service$", RegexOptions.CultureInvariant,
-                TimeSpan.FromMilliseconds(100)))
-            throw new InvalidDataException("Invalid bridge unit.");
+        if (OperatingSystem.IsLinux() || manageServices)
+        {
+            if (!Regex.IsMatch(bridgeUnit, @"^[a-z0-9-]{1,96}\.service$", RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(100)))
+                throw new InvalidDataException("Invalid bridge unit.");
+        }
+        else if (!string.Equals(bridgeUnit, "windows-native", StringComparison.Ordinal))
+            throw new InvalidDataException("Windows native mode requires the windows-native service identity.");
         template = ReadObject(residentPath);
         prepared = ReadObject(preparePath);
         seed = ReadJson(seedPath, ContinuationJson.Default.CheckpointPins);
@@ -172,6 +177,8 @@ internal sealed partial class FullTrainingWorker(
                 ValidateTask(pending.Task);
                 if (pending.SystemdUnit is not null && pending.SystemdUnit != bridgeUnit)
                     throw new InvalidDataException("The persisted bootstrap unit differs.");
+                if (OperatingSystem.IsWindows() && pending.SystemdUnit is not null)
+                    throw new InvalidDataException("Windows native mode cannot resume a Linux systemd bridge.");
             }
             journal = persisted;
             await ReverifyLatest(token);
@@ -185,8 +192,9 @@ internal sealed partial class FullTrainingWorker(
             var bound = checked(first.Step + template["StageUpdates"]!.GetValue<long>());
             if (first.Step >= global || bound <= first.Step || bound > global)
                 throw new InvalidDataException("The bootstrap stage exceeds the unfinished global plan.");
+            var initialUnit = OperatingSystem.IsWindows() && !manageServices ? null : bridgeUnit;
             journal = new(runId, planSha, global, DateTimeOffset.UtcNow.AddDays(365),
-                first, null, new(bridge, bridgeUnit, bound), null, 0, 0, 0, null);
+                first, null, new(bridge, initialUnit, bound), null, 0, 0, 0, null);
             Persist();
         }
         Console.WriteLine($"run={runId} verified={journal.Latest.Step}/{global} deadline={journal.DeadlineUtc:O}");

@@ -60,6 +60,7 @@ dotnet run --project src/Sezika.Cli -c Release --no-build -- predict --model .ar
 
 - [路线图](ROADMAP.md)：恢复训练、质量评测、性能和发布的下一步。
 - [架构设计](docs/architecture.md) · [GPU / AOT](docs/gpu-aot.md) · [已有实测证据](docs/stage-evidence.md)。
+- [正大 Windows 原生训练路径](docs/windows-native-training.md)：使用 `win-x64` C# 工具和本地 NTFS，绕开 WSL2/Docker 的训练执行层。
 - [训练预算与暂停记录](docs/training-budget-2026-10-13.md) · [更新记录](CHANGELOG.md) · [English](README.en.md)。
 
 自有代码采用 [Apache License 2.0](LICENSE)；模型、数据与 tokenizer 的来源和许可分别管理，见[第三方声明](THIRD_PARTY_NOTICES.md)。

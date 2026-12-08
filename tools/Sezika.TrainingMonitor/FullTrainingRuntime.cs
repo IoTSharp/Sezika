@@ -478,7 +478,7 @@ internal sealed partial class FullTrainingWorker
             file.Flush(flushToDisk: durable);
         }
         File.Move(pending, path, overwrite: true);
-        if (durable)
+        if (durable && OperatingSystem.IsLinux())
         {
             var descriptor = OpenDirectory(Path.GetDirectoryName(path)!, 0x10000);
             if (descriptor < 0)

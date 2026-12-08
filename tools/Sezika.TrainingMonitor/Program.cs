@@ -4,29 +4,28 @@ using System.Text.Json.Serialization;
 if (args is ["full-worker", var fullRoot, var statusPath, var residentTemplate, var prepareTemplate,
     var predecessor, var bridgeUnit, .. var options])
 {
-    if (options.Length > 1 || options is [not "--manage-fuhai-gpu-services"])
+    if (options.Length > 1 || options.Length == 1 && options[0] is not "--manage-fuhai-gpu-services")
         throw new ArgumentException("Unknown full-worker option.");
-    using var stop = new CancellationTokenSource();
-    using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(
-        System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
-        {
-            signal.Cancel = true;
-            stop.Cancel();
-        });
+    using var stop = new ShutdownCancellation();
     return await new FullTrainingWorker(fullRoot, statusPath, residentTemplate, prepareTemplate, predecessor,
         bridgeUnit, options.Length == 1).RunAsync(stop.Token);
 }
 
 if (args is ["worker", var runRoot, var statusFile, var stage, var predecessorReceipt])
 {
-    using var stop = new CancellationTokenSource();
-    using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(
-        System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
-        {
-            signal.Cancel = true;
-            stop.Cancel();
-        });
+    using var stop = new ShutdownCancellation();
     return await new TrainingWorker(runRoot, statusFile, stage, predecessorReceipt).RunAsync(stop.Token);
+}
+
+if (args is ["windows-native-worker", var requestPath])
+{
+    using var stop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, signal) =>
+    {
+        signal.Cancel = true;
+        stop.Cancel();
+    };
+    return await NativeTrainingWorker.RunAsync(requestPath!, stop.Token);
 }
 
 var builder = WebApplication.CreateBuilder(args);
