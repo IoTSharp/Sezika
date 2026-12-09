@@ -14,15 +14,16 @@ const calendar = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
 const states = {
-  preparing: '准备中', starting: '正在启动训练', training: '训练中', resuming: '恢复断点',
-  validating: '独立验证', complete: '全量训练完成', 'stage-complete': '当前阶段已完成',
+  preparing: '准备中', starting: '正在启动训练', training: '训练中', resuming: '正在接续下一阶段',
+  validating: '独立验证', verifying: '校验阶段断点', complete: '全量训练完成', 'stage-complete': '当前阶段已完成',
   partial: '暂停 · 保留断点', cancelled: '训练已停止', failed: '训练异常退出',
   timeout: '达到阶段时限', stale: '更新暂不可用'
 };
 const rateStates = {
   collecting: '正在收集有效进度样本', stale: '近期进度已过期',
   stalled: '近两分钟未观测到步数增长', paused: '训练暂停',
-  complete: '全量训练已完成', validating: '正在独立验证'
+  complete: '全量训练已完成', validating: '正在独立验证',
+  verifying: '正在校验阶段断点', resuming: '正在接续下一阶段'
 };
 const rateSources = { observed: '看板进度', 'trainer-log': '训练日志' };
 const services = {
@@ -36,6 +37,11 @@ const datasets = {
     { key: 'vramPercent', label: '显存占用率', color: '#82caff', dash: [7, 4] },
     { key: 'cpuPercent', label: 'CPU 占用率', color: '#ffc075', dash: [4, 3] },
     { key: 'ramPercent', label: '内存使用率', color: '#d2a4fa', dash: [2, 4] }
+  ],
+  temperatures: [
+    { key: 'gpuTemperatureC', label: 'GPU 温度', color: '#d8f46b' },
+    { key: 'cpuTemperatureC', label: 'CPU 温度', color: '#ffc075', dash: [4, 3] },
+    { key: 'chassisTemperatureC', label: '机箱温度', color: '#82caff', dash: [7, 4] }
   ],
   progress: [
     { key: 'updates', label: '已完成更新', color: '#d8f46b' },
@@ -81,6 +87,10 @@ function displayPercent(value) {
   return Number.isFinite(value) ? decimal.format(value) + '%' : '—';
 }
 
+function displayTemperature(value) {
+  return Number.isFinite(value) ? decimal.format(value) + ' °C' : '传感器未提供读数';
+}
+
 function capacity(used, total) {
   if (!Number.isFinite(used) || !Number.isFinite(total)) return '';
   return decimal.format(used / 1024) + ' / ' + decimal.format(total / 1024) + ' GiB';
@@ -108,7 +118,7 @@ function numberAxis(kind, values, series) {
     }
   }
   if (kind === 'loss' || !Number.isFinite(min)) min = 0;
-  const rough = Math.max((max - min) / 4, kind === 'loss' ? 0.25 : 1);
+  const rough = Math.max((max - min) / 4, kind === 'loss' ? 0.25 : kind === 'temperatures' ? 2 : 1);
   const magnitude = 10 ** Math.floor(Math.log10(rough));
   const step = ([1, 2, 2.5, 5, 10].find(factor => factor * magnitude >= rough) ?? 10) * magnitude;
   const lower = Math.max(0, Math.floor(min / step) * step);
@@ -165,7 +175,8 @@ function drawChart(chart, start, end, values, intervalSeconds, error) {
     ctx.moveTo(margin.left, y);
     ctx.lineTo(width - margin.right, y);
     ctx.stroke();
-    const label = name === 'resources' ? displayPercent(tick) : name === 'progress' ? axisNumber(tick) : decimal.format(tick);
+    const label = name === 'resources' ? displayPercent(tick) : name === 'progress' ? axisNumber(tick) :
+      name === 'temperatures' ? displayTemperature(tick) : decimal.format(tick);
     ctx.fillText(label, margin.left - 7, y);
   }
   const timeDivisions = width < 480 ? 3 : 5;
@@ -231,6 +242,7 @@ function sampleSummary(chart, point) {
       return label + ' ' + displayPercent(value) + (amount ? '（' + amount + '）' : '');
     }
     if (chart.name === 'progress') return label + ' ' + number.format(value) + ' 步';
+    if (chart.name === 'temperatures') return label + ' ' + displayTemperature(value);
     const update = Number.isFinite(point.lossUpdate) ? '（第 ' + number.format(point.lossUpdate) + ' 步）' : '';
     return 'Loss ' + value.toFixed(5) + update;
   });
@@ -267,7 +279,7 @@ function drawHistory() {
   const resources = timedSamples(telemetry, start, end);
   const training = timedSamples(trainingHistory, start, end);
   for (const chart of charts) {
-    const isResources = chart.name === 'resources';
+    const isResources = chart.name === 'resources' || chart.name === 'temperatures';
     drawChart(chart, start, end, isResources ? resources : training,
       isResources ? telemetry?.sampleIntervalSeconds ?? 15 : trainingHistory?.samplePeriodSeconds ?? 10,
       isResources ? historyError.resources : historyError.training);
@@ -279,6 +291,9 @@ function drawHistory() {
   el('vram').textContent = displayPercent(fresh.vramPercent);
   el('cpu').textContent = displayPercent(fresh.cpuPercent);
   el('ram').textContent = displayPercent(fresh.ramPercent);
+  el('gpu-temperature').textContent = resourceFresh ? displayTemperature(fresh.gpuTemperatureC) : '暂无近期采样';
+  el('cpu-temperature').textContent = resourceFresh ? displayTemperature(fresh.cpuTemperatureC) : '暂无近期采样';
+  el('chassis-temperature').textContent = resourceFresh ? displayTemperature(fresh.chassisTemperatureC) : '暂无近期采样';
   el('vram-capacity').textContent = capacity(fresh.vramUsedMiB, fresh.vramTotalMiB);
   el('ram-capacity').textContent = capacity(fresh.ramUsedMiB, fresh.ramTotalMiB);
 }

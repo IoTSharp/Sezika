@@ -92,8 +92,9 @@ internal sealed class TrainingTimeline(IConfiguration configuration, ILogger<Tra
             var terminal = status?.State == "complete" && status.Updates >= status.Global;
             var elapsedUntil = terminal ? status!.UpdatedUtc : now;
             double? elapsed = started is { } start ? Math.Max(0, (elapsedUntil - start).TotalSeconds) : null;
-            var state = status is null || (!terminal && now - status.UpdatedUtc > StatusMaxAge) ? "stale" :
-                terminal ? "complete" : status.State == "validating" ? "validating" :
+            var maxAge = status?.State == "verifying" ? TimeSpan.FromMinutes(2) : StatusMaxAge;
+            var state = status is null || (!terminal && now - status.UpdatedUtc > maxAge) ? "stale" :
+                terminal ? "complete" : status.State is "validating" or "verifying" or "resuming" ? status.State :
                 status.State == "training" ? "collecting" : "paused";
             var rate = state == "collecting" ? EstimateRate(now, status!) : null;
             if (rate is not null)

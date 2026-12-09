@@ -86,6 +86,17 @@
       </figure>
 
       <figure>
+        <figcaption><h3>硬件温度</h3></figcaption>
+        <ul class="series resource-series" aria-label="硬件温度">
+          <li class="gpu"><span>GPU 温度</span><output id="gpu-temperature">等待读数</output></li>
+          <li class="cpu"><span>CPU 温度</span><output id="cpu-temperature">等待读数</output></li>
+          <li class="vram"><span>机箱温度</span><output id="chassis-temperature">等待读数</output></li>
+        </ul>
+        <canvas id="temperatures-chart" role="img" aria-label="GPU、CPU 和机箱温度随时间变化" aria-describedby="temperatures-readout plot-instructions" tabindex="0"></canvas>
+        <p id="temperatures-readout" class="readout">等待温度采样</p>
+      </figure>
+
+      <figure>
         <figcaption>
           <h3>训练进度</h3>
           <p class="description">纵轴为全量任务的累计 AdamW 更新步数。断点恢复时，累计步数可能回到最近一次落盘的位置。</p>

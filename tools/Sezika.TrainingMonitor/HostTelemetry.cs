@@ -6,7 +6,8 @@ using System.Text.Json.Serialization;
 
 internal sealed record HostTelemetrySample(DateTimeOffset AtUtc, double? GpuPercent, double? VramPercent,
     long? VramUsedMiB, long? VramTotalMiB, double? CpuPercent, double? RamPercent,
-    long? RamUsedMiB, long? RamTotalMiB);
+    long? RamUsedMiB, long? RamTotalMiB, double? GpuTemperatureC = null,
+    double? CpuTemperatureC = null, double? ChassisTemperatureC = null);
 
 internal sealed record HostTelemetryResponse(int SampleIntervalSeconds, DateTimeOffset? OldestUtc,
     DateTimeOffset? LatestUtc, HostTelemetrySample[] Samples);
@@ -100,7 +101,7 @@ internal sealed partial class HostTelemetry(IConfiguration configuration, ILogge
             token.ThrowIfCancellationRequested();
             var sample = new HostTelemetrySample(at, gpu.Percent, Percent(gpu.UsedMiB, gpu.TotalMiB),
                 gpu.UsedMiB, gpu.TotalMiB, cpu, Percent(ram.UsedKiB, ram.TotalKiB),
-                ram.UsedKiB / 1024, ram.TotalKiB / 1024);
+                ram.UsedKiB / 1024, ram.TotalKiB / 1024, gpu.TemperatureC);
             lock (gate)
             {
                 if (lastSampleUtc is { } last && last >= at)
@@ -216,14 +217,14 @@ internal sealed partial class HostTelemetry(IConfiguration configuration, ILogge
             ? value : null;
     }
 
-    private async Task<(double? Percent, long? UsedMiB, long? TotalMiB)> CollectGpu(CancellationToken token)
+    private async Task<(double? Percent, long? UsedMiB, long? TotalMiB, double? TemperatureC)> CollectGpu(CancellationToken token)
     {
         if (gpuUuid.Length != 40 ||
             !gpuUuid.StartsWith("GPU-", StringComparison.Ordinal) ||
             !Guid.TryParseExact(gpuUuid[4..], "D", out var uuid))
             return default;
 
-        const string fields = "--query-gpu=utilization.gpu,memory.used,memory.total";
+        const string fields = "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu";
         const string csv = "--format=csv,noheader,nounits";
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(4));
@@ -253,7 +254,7 @@ internal sealed partial class HostTelemetry(IConfiguration configuration, ILogge
                 if (process.ExitCode != 0 || output.Result >= stdout.Length)
                     return default;
                 var columns = new string(stdout, 0, output.Result).Trim().Split(',');
-                if (columns.Length != 3)
+                if (columns.Length != 4)
                     return default;
                 var utilization = double.TryParse(columns[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
                     value is >= 0 and <= 100 ? (double?)value : null;
@@ -261,7 +262,9 @@ internal sealed partial class HostTelemetry(IConfiguration configuration, ILogge
                     usedMiB >= 0 ? (long?)usedMiB : null;
                 var total = long.TryParse(columns[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var totalMiB) &&
                     totalMiB > 0 ? (long?)totalMiB : null;
-                return (utilization, used, total);
+                var temperature = double.TryParse(columns[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var temperatureC) &&
+                    temperatureC is >= -20 and <= 150 ? (double?)temperatureC : null;
+                return (utilization, used, total, temperature);
             }
             finally
             {

@@ -17,7 +17,9 @@ internal sealed record NativeTrainingRequest(
     int TimeoutSeconds,
     string? ExecutableSha256 = null,
     long StartUpdates = 0,
-    int Attempt = 1);
+    int Attempt = 1,
+    bool AutoContinue = false,
+    long? ContinuationStageUpdates = null);
 
 internal static partial class NativeTrainingWorker
 {

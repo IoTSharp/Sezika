@@ -13,14 +13,20 @@ internal sealed class NativeTrainingHostedService(NativeTrainingRequest request,
         try
         {
             await started.Task.WaitAsync(stoppingToken).ConfigureAwait(false);
-            var exitCode = await NativeTrainingWorker.RunAsync(request, stoppingToken,
-                status => Volatile.Write(ref current, status)).ConfigureAwait(false);
+            if (request.AutoContinue)
+            {
+                await new NativeTrainingContinuation(request, logger).RunAsync(Observe, stoppingToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+            var exitCode = await NativeTrainingWorker.RunAsync(request, stoppingToken, Observe).ConfigureAwait(false);
             if (exitCode != 0)
                 logger.LogWarning("Windows native training worker exited with code {ExitCode}.", exitCode);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
             UnauthorizedAccessException or TimeoutException or ArgumentException or PlatformNotSupportedException or
+            System.Text.Json.JsonException or FormatException or OverflowException or
             System.ComponentModel.Win32Exception)
         {
             logger.LogError(error, "Windows native training worker failed.");
@@ -32,4 +38,6 @@ internal sealed class NativeTrainingHostedService(NativeTrainingRequest request,
                 : last with { State = "failed", UpdatedUtc = DateTimeOffset.UtcNow });
         }
     }
+
+    private void Observe(TrainingStatus status) => Volatile.Write(ref current, status);
 }
