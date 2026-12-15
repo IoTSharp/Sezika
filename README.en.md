@@ -6,7 +6,7 @@ Sezika turns text or JSON state into typed semantic decisions: **Choice**, **Sco
 
 `C# / .NET 10` · `CPU / CUDA` · `Native AOT target` · `Apache-2.0`
 
-> ⏸️ **Development and training are paused pending compute and funding.** Updated October 13, 2026. The GPU instance is shut down; full-corpus training, formal quality acceptance and probability calibration are unfinished.
+> **December 14, 2026**　The Windows trainer resumed from a Linux checkpoint. The current schedule ends with a long stretch of comment attributes from a single source. See the [training and transfer audit](docs/research/decision-foundation-audit-2026-12-14.md) for evidence and limitations.
 
 ## 🚦 Progress
 
@@ -15,14 +15,14 @@ Sezika turns text or JSON state into typed semantic decisions: **Choice**, **Sco
 | ✅ Engine | Model loading, tokenizer, C# CPU/CUDA inference, typed decisions and development CLI |
 | ✅ Engineering evidence | Numerical comparisons and Windows / Linux WSL2 Native AOT checks for specific models; these do not validate all platforms or newly trained weights |
 | 🧪 Training | Real C# encoder/head backpropagation, FP32 AdamW updates and checkpoint restoration on RTX 5090 |
-| ⏸️ Full corpus | Target: **14,592,720 updates**. Last inspected complete checkpoint: **45,056 updates, about 0.31%**; storage must be checked again after restart |
+| 🧪 Full corpus | Historical records show **1,583,232 of 14,592,720 updates saved (10.85%)** and 1,582,895 independently verified by the host. Live progress is unknown |
 | ⏳ Acceptance | Multilingual quality, calibrated probabilities, sealed evaluation and deployment performance of the new weights |
 
 The inference core uses C# operators, build-time PTX and static CUDA Driver bindings, without PyTorch, ONNX Runtime, cuBLAS/cuDNN or remote inference services. Model weights are managed separately from code and NuGet packages. The existing [experimental model](https://moark.com/IoTSharp/Sezika-Decision-Base) is not the completed result of this full-corpus run.
 
-## 💰 Remaining training budget
+## 💰 Historical training budget
 
-At the observed rate of roughly **4 updates/second**, a single RTX 5090 would need about **960–1,014 more GPU hours**, or **40–43 days of continuous operation**. At the October 13, 2026 catalog price of **CNY 4/hour**, the remaining GPU cost is approximately **CNY 3,800–4,100**. Available compute funds are currently **CNY 0**.
+The October 13, 2026 estimate assumed roughly **4 updates/second** on a single RTX 5090 and **CNY 4/hour**. It projected **960–1,014 GPU hours** or **CNY 3,800–4,100** from that day's checkpoint.
 
 This extrapolation excludes final independent validation, storage and other costs. Later sequence lengths, optimization and billing changes can affect both time and cost. It is not a delivery date or quality guarantee. See the [calculation and observed scope](docs/training-budget-2026-10-13.md).
 

@@ -45,10 +45,10 @@ internal static class Workflow
         if(data.ManifestSha256!=plan.DataManifestSha256||data.Manifest.DatasetCommit!=plan.DatasetCommit||data.Manifest.Train<1||data.Manifest.Development<1||order.Length!=data.Manifest.Train)throw new InvalidDataException("Pinned data identity, denominator or family isolation failed.");
         return new(hash,data.ManifestSha256,data.Manifest.RecordsSha256,model.EncoderSha256,model.TokenizerSha256,Data.Hash(string.Join('\n',order.Select(r=>r.RecordId))),CudaFullEncoderTrainer.BackwardManifestSha256);
     }
-    internal static (IndependentDecisionSequence Sequence,float[] Target) Sequence(TokenizerJson tokenizer,TrainingRow row,int max,bool rotate,RunBudget budget)
+    internal static (IndependentDecisionSequence Sequence,float[] Target) Sequence(TokenizerJson tokenizer,TrainingRow row,int max,bool rotate,RunBudget budget,bool preserveUnicode=false)
     {
         budget.Check();rotate=rotate&&row.Type==MarkerQuestionType.Choice;var request=Data.Request(row,out var question,rotate);
-        var sequence=IndependentDecisionV1SequenceBuilder.Build(tokenizer,request,question,new(){MaxTokens=max},budget.Token);
+        var sequence=IndependentDecisionV1SequenceBuilder.Build(tokenizer,request,question,new(){MaxTokens=max,PreserveUnicode=preserveUnicode},budget.Token);
         // Boolean/Score builders use semantic false/true or ordinal IDs; order is fixed.
         var target=rotate?row.Target.Skip(1).Concat(row.Target.Take(1)).ToArray():row.Target.ToArray();
         if(sequence.Type!=row.Type||sequence.MarkerPositions.Length!=target.Length||(row.Type==MarkerQuestionType.Choice&&!sequence.CandidateIds.SequenceEqual(rotate?row.Candidates.Skip(1).Concat(row.Candidates.Take(1)).Select(c=>c.Id):row.Candidates.Select(c=>c.Id))))throw new InvalidDataException("Candidate identity/soft target mapping differs.");

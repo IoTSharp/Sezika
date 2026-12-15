@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- 2026-12-15 完成福海 RTX 4090 上两组 384 步候选遮挡训练。R7/R8 使用不同种子，补充日语和德语开发集并完成三语、跨业务和候选换序读回。新增独立模型清单的 sequence encoding 身份传递和 CPU/GPU 特征导出校验。详见 [R7/R8 证据](docs/evidence/hybrid-multilingual-2026-12-15.md)。
+
+- 2026-12-15 修正 Unicode 状态在分词前被 JSON ASCII 转义的问题，新增显式 PreserveUnicode 序列合同、开放集指标和语言迁移只读验证。正大与福海各完成一组 384 步 Unicode GPU 训练，结果与限制见 [双 GPU 证据](docs/evidence/unicode-open-set-2026-12-15.md)。
+
+- 2026-12-15 增加三组互斥支持集与冻结编码器余弦原型对照，在正大完成[十二类意图迁移实测](docs/evidence/bank-panels-2026-12-15.md)。
+
+- 2026-12-15 增加 Banking77 派生任务、离线原件读回及新头与原头五组 GPU 迁移诊断。[英文六意图结果](docs/evidence/banking-transfer-2026-12-15.md)
+
+- 2026-12-15 新增 C# Snips 与 AQuA 采集器、Windows SFTP 校验传输、GPU 等权梯度累积和候选顺序增强。正大 A6000 已完成两组各 256 次更新与三次独立开发评测。[双任务实测及局限](docs/evidence/open-mix-2026-12-15.md)
+
+- 2026-12-14 增加中间断点开发集诊断、独立训练器的可选比例调度和阶段分项计时，减少 C# CUDA 反向重算。合成数据及本机小型 GPU 检查通过。两台现场卡的吞吐和跨域质量仍未验证。详见[决策底座审计](docs/research/decision-foundation-audit-2026-12-14.md)。
+
+- 2026-12-08 增加正大 Windows 原生训练路径：RepositoryTrainer 与 Sezika.Tooling 可发布为 win-x64 Native AOT，TrainingMonitor 增加 Windows native worker、Windows 全量接续模式和 Windows CPU/RAM/GPU 看板采样；训练路径不调用 WSL2、Docker、systemd 或 /proc。当前只完成本机构建与 tiny worker 回归，正大 A6000 profile、恢复训练、独立读回和性能仍为 NOT_RUN。见[Windows 原生构建证据](docs/evidence/windows-native-training-2026-12-08.md)。
+
 - 2026-11-28 福海全量训练支持按来源保存和恢复语料游标，修复 Linux 启动线程退出导致的训练中断。服务端调度器已实测独立校验断点并自动续跑。只读看板新增资源、训练步数和 Loss 时间轴，以及训练时长和剩余时间估算。全量训练和最终模型加载验收仍在进行。
 
 - 2026-10-15按用户要求收口当前工具迁移批次：fe65e1f的T2上传预检重构通过Windows10应用/35检查；23d00cc补当前Native AOT Windows11应用/102检查，保留原审计UNKNOWN及独立PID复用补证。项目不锁SDK；18份调用文档、8份技能和工具README已切C#。Ubuntu重启后当前Linux材料缺失、native9/crossOS等未验及102门/caller/466检查器列ROADMAP；本批普通源码推送后暂停定时接续，全迁移未完成，服务器/训练/教师/发布仍NOT_RUN。见[SSH验收](docs/evidence/tooling-batch-close-2026-10-15/ssh-upload-preflight.md)和[Windows补验](docs/evidence/tooling-batch-close-2026-10-15/windows-supplement.md)。
@@ -13,6 +27,8 @@
 - 2026-10-13启动长期工具 C# / .NET 10 迁移；训练/构建工具不强制 AOT，PTX 继续构建期生成。新增 Sezika.Tooling 的进程回执只读核查与完整 SHA TAR 解包，Windows/Ubuntu WSL 各32项检查通过，Windows AOT 两命令实测通过；旧执行器、SSH及完整上传/训练链待按ROADMAP迁移。见[首批证据](docs/evidence/tooling-csharp-migration-2026-10-13.md)。
 
 - 2026-10-13精简项目首页与路线图，明确全量训练暂停、剩余GPU训练预算约3,800–4,100元及未验收范围；补充维护者微信赞助与IoTSharp企业微信群入口，保留历史任务快照和估算依据。
+
+- 2026-10-13完成全量训练离线优化实现：修复百万步更新/恢复上限，增加有界常驻与安全停止、checkpoint绑定分片游标及EOF先验、FP32分块矩阵、工作区复用和汇总AdamW有限值检查；显式迁移旧完整optimizer而不改旧四文件。Release构建、247项跨JIT/AOT/Linux调度检查、50项tiny GPU检查、全图差分及迁移/取消/逐位恢复通过。新Linux候选与原v5 guardian固定SHA；真实11397断点、租用GPU长序列和吞吐尚未运行，训练及sezika-2保持暂停。见[证据](docs/evidence/training-optimization-2026-10-13.md)。
 
 - 2026-10-12增加私有全量语料仓库交付：413文件约2.62GB已正常推送至固定提交，原407语料文件保持SHA，另补训练器必需的严格长度报告和冻结输入合同；独立完整413文件大小/SHA读回及福海实际仓库拉取413文件验证通过，临时认证清理完成。新增精确派生入口拉取/全文件校验脚本，发布器支持仅提交、路径分批与CRLF保真。增加RTX4090/CC8.9/至少30GiB候选C#准入与8192形状、设备/profile SHA旁车，68项离线调度检查及零警告构建通过；福海closed/GSP0规避后GPU仍故障，真实新设备训练和质量NOT_RUN。见[证据](docs/evidence/full-corpus-repository-delivery-2026-10-12.md)。
 

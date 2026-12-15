@@ -14,6 +14,15 @@ if(args.Length==0||args[0]=="help")
     Console.WriteLine("RepositoryTrainer admit-corpus-lengths --corpus <root> --corpus-sha <64hex> --bindings-sha <64hex> --scan <complete-directory> --scan-sha <64hex> --source-policy <json> --source-policy-sha <64hex> --third-party-notice <original> --third-party-notice-sha <64hex> --output <fresh-derived-corpus>");
     Console.WriteLine("RepositoryTrainer profile-corpus|train-corpus --plan <fixed-json> --output <fresh-directory> [--profile <same-instance-profile> --resume <checkpoint-directory> --stage-updates <1..800000000> --gpu-uuid <32hex> --resident true --stop-file <safe-stop-path> --checkpoint-every <1..1000000>]");
     Console.WriteLine("RepositoryTrainer validate-corpus --plan <same-json> --package <saved-directory> --package-sha <64hex> --output <fresh-json> [--gpu-uuid <32hex>]");
+    Console.WriteLine("RepositoryTrainer diagnose-checkpoint --plan <same-json> --checkpoint <immutable-intermediate-directory> --cursor-sha <64hex> --output <fresh-json> [--gpu-uuid <32hex>] (development only)");
+    Console.WriteLine("RepositoryTrainer diagnostic-check --output <fresh-json> (bounded synthetic sampling and metric checks, no GPU)");
+    Console.WriteLine("RepositoryTrainer collect-open --source intent|reasoning|bank|bank-panels|multilingual|unseen --output <fresh-directory> [--archive <original archive or prior multilingual directory for unseen>] --timeout-seconds 420");
+    Console.WriteLine("RepositoryTrainer unseen-check (synthetic exclusions only)");
+    Console.WriteLine("RepositoryTrainer open-set-check | mask-check | mix-check --data <root> --multilingual-sha <sha>. For open-profile/train/evaluate use --permutation multilingual|withhold|unicode|unicode-withhold|hybrid-17|hybrid-43 --multilingual-sha <sha> for 384 MASSIVE updates and full development evaluation.");
+    Console.WriteLine("RepositoryTrainer bank-panels --data <open-root> --bank-sha <panels sha> --base-model <mmBERT> --gpu-uuid <uuid> --output <fresh> --timeout-seconds 1200");
+    Console.WriteLine("RepositoryTrainer language-transfer-check --data <root> [--additional <unseen rows.jsonl>] | language-transfer --data <root> --base-model <mmBERT> --gpu-uuid <uuid> --output <fresh> --checkpoint <directory> --checkpoint-sha <sha> --trainer-sha <sha> [--additional <unseen rows.jsonl>]");
+    Console.WriteLine("RepositoryTrainer bank-probe --data <open-root> --bank-sha <rows sha> --base-model <mmBERT> --gpu-uuid <uuid> --output <fresh> --timeout-seconds 600");
+    Console.WriteLine("RepositoryTrainer open-profile|open-train|open-evaluate --data <root> --base-model <mmBERT> --gpu-uuid <pinned> --output <fresh> [--profile <receipt> --profile-sha <sha> --checkpoint <saved> --checkpoint-sha <sha> --updates <stage size> --per-source <evaluation sample>]");
     Console.WriteLine("RepositoryTrainer corpus-schedule-check --output <fresh-json> (bounded synthetic and gzip scheduling/resume checks; no GPU)");
     Console.WriteLine("RepositoryTrainer corpus-source-policy-check|corpus-length-scan-check --output <fresh-json> (bounded synthetic admission, interruption and tamper checks; no GPU)");
     Console.WriteLine("RepositoryTrainer corpus-length-pilot --corpus <root> --corpus-sha <64hex> --bindings-sha <64hex> --tokenizer <json> --source-policy <json> --source-policy-sha <64hex> --per-source 32 --output <fresh-json> (bounded preprocessing diagnostic; no full coverage or GPU claim)");
@@ -33,6 +42,65 @@ using var budget=new RunBudget(Number("--timeout-seconds",900,1,86400),options.G
 try
 {
     if(args[0]=="corpus-schedule-check"){CorpusWorkflow.SchedulerChecks(Need("--output"),budget);return 0;}
+    if(args[0]=="diagnostic-check"){CorpusWorkflow.DiagnosticChecks(Need("--output"),budget);return 0;}
+    if(args[0]=="open-set-check"){Console.WriteLine($"metrics checks={OpenSetMetrics.SelfTest(budget)}");return 0;}
+    if(args[0]=="mask-check"){CorpusWorkflow.CheckMask(budget);return 0;}
+    if(args[0]=="unseen-check"){MultilingualSource.CheckUnseen(budget);return 0;}
+    if(args[0]=="mix-check"){CorpusWorkflow.CheckMultilingual(Need("--data"),Need("--multilingual-sha"),budget);return 0;}
+    if(args[0]=="language-transfer-check"){CorpusWorkflow.CheckLanguageTransfer(Need("--data"),budget,options.GetValueOrDefault("--additional"));return 0;}
+    if(args[0]=="language-transfer")
+    {
+        CorpusWorkflow.LanguageTransfer(Need("--data"),Need("--base-model"),Need("--gpu-uuid"),Need("--output"),
+            Need("--checkpoint"),Need("--checkpoint-sha"),Need("--trainer-sha"),budget,options.GetValueOrDefault("--additional"));
+        return 0;
+    }
+    if(args[0]=="permutation-check"){Console.WriteLine($"permutation checks={ChoicePermutation.Check(budget)}");return 0;}
+    if(args[0] is "bank-probe" or "bank-panels")
+    {
+        CorpusWorkflow.BankProbe(Need("--data"),Need("--bank-sha"),Need("--base-model"),Need("--gpu-uuid"),Need("--output"),budget,args[0]=="bank-panels");
+        return 0;
+    }
+    if(args[0] is "open-profile" or "open-train" or "open-evaluate")
+    {
+        CorpusWorkflow.OpenExperiment(args[0],Need("--data"),Need("--base-model"),Need("--gpu-uuid"),Need("--output"),
+            options.GetValueOrDefault("--profile"),options.GetValueOrDefault("--profile-sha"),
+            options.GetValueOrDefault("--checkpoint"),options.GetValueOrDefault("--checkpoint-sha"),
+            Number("--updates",32,1,CorpusWorkflow.MultiSteps),Number("--per-source",32,1,128),budget,
+            options.GetValueOrDefault("--permutation","original"),options.GetValueOrDefault("--multilingual-sha"));
+        return 0;
+    }
+    if(args[0]=="collect-open")
+    {
+        var root=Need("--output");
+        if(Directory.Exists(root)||File.Exists(root))throw new IOException("New archive required.");
+        Directory.CreateDirectory(root);
+        var rows=Need("--source") switch
+        {
+            "intent"=>OpenIntent.CollectAsync(root,budget).GetAwaiter().GetResult(),
+            "reasoning"=>OpenReasoning.CollectAsync(root,budget).GetAwaiter().GetResult(),
+            "bank"=>BankTransfer.CollectAsync(root,budget,options.GetValueOrDefault("--archive")).GetAwaiter().GetResult(),
+            "bank-panels"=>BankTransfer.Panels(Need("--archive"),root,budget),
+            "multilingual"=>MultilingualSource.CollectAsync(root,budget,options.GetValueOrDefault("--archive")).GetAwaiter().GetResult(),
+            "unseen"=>MultilingualSource.CollectUnseenAsync(root,budget,Need("--archive")).GetAwaiter().GetResult(),
+            _=>throw new ArgumentException("Choose intent, reasoning, bank, bank-panels or multilingual.")
+        };
+        if(rows.Length is <2 or >6000)throw new InvalidDataException("Open dataset count.");
+        var path=Data.Within(root,"rows.jsonl");
+        using(var file=new StreamWriter(new FileStream(path,FileMode.CreateNew)))
+        foreach(var row in rows)
+        {
+            budget.Check();Corpus.Validate(row);
+            file.WriteLine(JsonSerializer.Serialize(row,TrainerJson.Default.TrainingRow));
+        }
+        Console.WriteLine($"train={rows.Count(r=>r.Split=="train")},development={rows.Count(r=>r.Split=="development")},sha256={Data.FileHash(path,budget)}");
+        return 0;
+    }
+    if(args[0]=="diagnose-checkpoint")
+    {
+        CorpusWorkflow.DiagnoseCheckpoint(Need("--plan"),Need("--checkpoint"),Need("--cursor-sha"),
+            Need("--output"),options.GetValueOrDefault("--gpu-uuid"),budget);
+        return 0;
+    }
     if(args[0]=="corpus-source-policy-check"){CorpusSourcePolicyChecks.Run(Need("--output"),budget);return 0;}
     if(args[0]=="corpus-length-scan-check"){CorpusLengthScanChecks.Run(Need("--output"),budget);return 0;}
     if(args[0]=="corpus-length-pilot")

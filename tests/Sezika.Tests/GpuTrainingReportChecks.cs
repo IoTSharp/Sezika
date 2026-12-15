@@ -23,6 +23,17 @@ internal static class GpuTrainingReportChecks
             "tiny GPU metadata roundtrip retains full v2 and explicit synthetic fixture provenance; no GPU operation");
         if (tiny) return;
         Guard();
+        var legacyIdentity = report.Training.Identity.ToIdentity();
+        var unicodeIdentity = legacyIdentity with { SequenceEncoding = IndependentSequenceEncoding.JsonUnicodeV1 };
+        var unicode = report with { Training = report.Training with { Identity = WorkflowTrainingIdentity.From(unicodeIdentity) } };
+        var unicodeTraining = GpuTrainingReport.ParseBounded(unicode.SerializeBounded(token), token).Training;
+        check(unicodeTraining.BindIdentity(unicodeIdentity, token) == unicodeIdentity,
+            "GPU metadata preserves Unicode sequence encoding through the nested training report");
+        expectCode(() => unicodeTraining.BindIdentity(legacyIdentity, token), "training_report_identity_mismatch",
+            "GPU metadata rejects a default model when the training report requires Unicode");
+        var invalid = report.Training.Identity with { SequenceEncoding = (IndependentSequenceEncoding)99 };
+        expectCode(() => (report with { Training = report.Training with { Identity = invalid } }).SerializeBounded(token),
+            "training_report_invalid", "GPU metadata rejects unknown sequence encoding");
         expectCode(() => WorkflowTrainingReport.ParseBounded(bytes, token), "training_report_invalid", "CPU v2 reader refuses the outer GPU v3 report");
         var json = Encoding.UTF8.GetString(bytes);
         void InvalidJson(string original, string replacement, string name, string code = "training_gpu_report_invalid")

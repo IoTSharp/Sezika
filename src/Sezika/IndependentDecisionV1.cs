@@ -1,5 +1,8 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Unicode;
 
 namespace Sezika;
 
@@ -39,6 +42,10 @@ public sealed record IndependentDecisionSequenceOptions
     public int MaxTokens { get; init; } = 1024;
     public int MaxCharacters { get; init; } = 262_144;
     public TimeSpan Deadline { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Keep multilingual text in the rendered JSON. Must match the training contract.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreserveUnicode { get; init; }
 }
 
 /// <summary>One complete decision-v1 sequence and marker positions used by training and inference.</summary>
@@ -164,6 +171,12 @@ public static class IndependentDecisionV1Parser
 /// <summary>Builds the independent sequence; legacy Laya prompt rules are deliberately not used.</summary>
 public static class IndependentDecisionV1SequenceBuilder
 {
+    // Enable language ranges while retaining JSON and HTML-sensitive escapes.
+    private static readonly JsonWriterOptions UnicodeWriter = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
     public static IndependentDecisionSequence Build(
         TokenizerJson tokenizer,
         IndependentDecisionRequest request,
@@ -203,9 +216,12 @@ public static class IndependentDecisionV1SequenceBuilder
             !request.Questions.Contains(question))
             throw new DecisionException("decision_v1_question_invalid", "The question must belong to a bounded request.");
 
-        var serializedState = JsonSerializer.Serialize(request.State, DecisionJsonContext.Default.JsonElement);
-        var serializedQuestion = RenderQuestion(question, cancellationToken);
-        var candidateTexts = RenderCandidates(question, cancellationToken, out var candidateIds, out var type);
+        var writerOptions = options.PreserveUnicode ? UnicodeWriter : default;
+        var serializedState = options.PreserveUnicode
+            ? RenderUnicodeState(request.State)
+            : JsonSerializer.Serialize(request.State, DecisionJsonContext.Default.JsonElement);
+        var serializedQuestion = RenderQuestion(question, writerOptions, cancellationToken);
+        var candidateTexts = RenderCandidates(question, writerOptions, cancellationToken, out var candidateIds, out var type);
         var totalCharacters = checked(serializedState.Length + serializedQuestion.Length + candidateTexts.Sum(value => value.Length));
         if (totalCharacters > options.MaxCharacters)
             throw new DecisionException("decision_v1_input_limit_exceeded", "decision-v1 rendered input exceeds its character limit.");
@@ -269,11 +285,20 @@ public static class IndependentDecisionV1SequenceBuilder
         }
     }
 
-    private static string RenderQuestion(IndependentDecisionQuestion question, CancellationToken cancellationToken)
+    private static string RenderUnicodeState(JsonElement state)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, UnicodeWriter))
+            state.WriteTo(writer);
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static string RenderQuestion(IndependentDecisionQuestion question, JsonWriterOptions writerOptions,
+        CancellationToken cancellationToken)
     {
         ValidateText(question.Id, "question id"); ValidateText(question.Instruction, "instruction");
         using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
+        using (var writer = new Utf8JsonWriter(stream, writerOptions))
         {
             writer.WriteStartObject();
             switch (question)
@@ -295,8 +320,8 @@ public static class IndependentDecisionV1SequenceBuilder
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private static string[] RenderCandidates(IndependentDecisionQuestion question, CancellationToken cancellationToken,
-        out string[] candidateIds, out MarkerQuestionType type)
+    private static string[] RenderCandidates(IndependentDecisionQuestion question, JsonWriterOptions writerOptions,
+        CancellationToken cancellationToken, out string[] candidateIds, out MarkerQuestionType type)
     {
         var values = new List<string>(); var ids = new List<string>();
         switch (question)
@@ -331,7 +356,7 @@ public static class IndependentDecisionV1SequenceBuilder
         void CandidateAdd(string id, string text)
         {
             cancellationToken.ThrowIfCancellationRequested(); ids.Add(id);
-            using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream))
+            using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream, writerOptions))
             {
                 writer.WriteStartObject(); writer.WriteString("id", id); writer.WriteString("text", text);
                 writer.WriteEndObject(); writer.Flush();
@@ -371,6 +396,10 @@ public static class IndependentMarkerFeatureExporter
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(encoder);
+        ArgumentNullException.ThrowIfNull(identity);
+        var encoding = options?.PreserveUnicode == true ? IndependentSequenceEncoding.JsonUnicodeV1 : IndependentSequenceEncoding.JsonDefaultV1;
+        if (identity.SequenceEncoding != encoding)
+            throw new DecisionException("training_identity_invalid", "Feature sequence encoding differs from the declared identity.");
         if (string.IsNullOrWhiteSpace(recordId) || recordId.Length > 128 || language is not ("zh" or "en"))
             throw new DecisionException("training_input_invalid", "Feature record identity or language is invalid.");
         var sequence = IndependentDecisionV1SequenceBuilder.Build(tokenizer, request, question, options, cancellationToken);

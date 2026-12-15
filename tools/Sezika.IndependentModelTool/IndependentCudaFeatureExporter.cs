@@ -19,7 +19,7 @@ public static class IndependentCudaFeatureExporter
             throw new DecisionException("training_admission_invalid", "Approved export requires the fixed independent model and bounded admitted snapshot.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); deadline.CancelAfter(TimeSpan.FromMinutes(10));
         var token = deadline.Token; var clock = Stopwatch.StartNew();
-        var identity = new MarkerFeatureIdentity(model.ModelId, model.EncoderSha256, model.TokenizerSha256, admitted.ManifestSha256, model.Encoder.Config.HiddenSize);
+        var identity = FeatureSequence.Identity(model, admitted.ManifestSha256);
         var train = new List<MarkerFeatureExample>(31); var development = new List<MarkerFeatureExample>(31);
         using (var encoder = new CudaModernBertEncoder(device, model.Encoder.Config, model.Encoder.Weights, token))
         {
@@ -48,7 +48,7 @@ public static class IndependentCudaFeatureExporter
             identity.HiddenSize != encoder.Config.HiddenSize || identity.HiddenSize is < 1 or > 2048)
             throw new DecisionException("training_input_invalid", "CUDA feature record identity, language or width is invalid.");
         var sequence = IndependentDecisionV1SequenceBuilder.Build(tokenizer, request, question,
-            new IndependentDecisionSequenceOptions { MaxTokens = Math.Min(1024, encoder.Config.MaxTokens) }, token);
+            FeatureSequence.Options(identity.SequenceEncoding, Math.Min(1024, encoder.Config.MaxTokens)), token);
         if ((uint)targetIndex >= (uint)sequence.MarkerPositions.Length) throw new DecisionException("training_label_invalid", "CUDA feature target is outside candidates.");
         var hidden = encoder.Encode(sequence.TokenIds, token);
         if (hidden.Length != checked(sequence.TokenIds.Length * identity.HiddenSize)) throw new DecisionException("training_shape_invalid", "CUDA encoder output is not the complete sequence tensor.");

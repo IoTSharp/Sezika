@@ -23,6 +23,8 @@ internal sealed class DecisionV1ExecutionSession : IDisposable
     internal DecisionV1ExecutionSession(IndependentEncoderModelPackage model, DecisionV1Scorer score,
         IDisposable pipelineOwner, Func<string> backend, IndependentDecisionRuntimeOptions options, object runtimeOwner)
     {
+        if (model.SequenceEncoding is not (IndependentSequenceEncoding.JsonDefaultV1 or IndependentSequenceEncoding.JsonUnicodeV1))
+            throw new DecisionException("independent_manifest_invalid", "Unsupported decision-v1 sequence encoding.");
         _model = model; _score = score; _pipelineOwner = pipelineOwner;
         _backend = backend; _options = options; _runtimeOwner = runtimeOwner;
     }
@@ -30,6 +32,7 @@ internal sealed class DecisionV1ExecutionSession : IDisposable
     internal string ModelId => _model.ModelId;
     internal string EncoderSha256 => _model.EncoderSha256;
     internal string TokenizerSha256 => _model.TokenizerSha256;
+    internal IndependentSequenceEncoding SequenceEncoding => _model.SequenceEncoding;
     internal string Backend => _backend();
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -99,6 +102,7 @@ internal sealed class DecisionV1ExecutionSession : IDisposable
                 MaxTokens = _options.MaxTokens,
                 MaxCharacters = _options.MaxCharacters,
                 Deadline = _options.Deadline,
+                PreserveUnicode = _model.SequenceEncoding == IndependentSequenceEncoding.JsonUnicodeV1,
             },
             cancellationToken);
         var logits = _score(sequence.TokenIds, sequence.Type, sequence.MarkerPositions, cancellationToken);

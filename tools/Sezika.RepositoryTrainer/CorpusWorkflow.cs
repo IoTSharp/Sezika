@@ -11,13 +11,21 @@ namespace Sezika.RepositoryTrainer;
 internal static partial class CorpusWorkflow
 {
     internal const string ScheduleAlgorithm="source_round_robin_v1;source_order=sha256(seed,epoch,source);within_source=manifest_shard_row_order;train_only;no_oversampling";
+    internal const string ProportionalSchedule="source_proportional_v2";
+    internal static string Algorithm(CorpusRunPlan plan) => (plan.SchemaVersion,plan.Schedule) switch
+    {
+        (1,null) => ScheduleAlgorithm,
+        (2,ProportionalSchedule) => ProportionalSchedule+";priority=(2*accepted+1)/source_total;ties=sha256(seed,epoch,source);within_source=manifest_shard_row_order;train_only;no_oversampling",
+        _ => throw new InvalidDataException("Unknown or mismatched corpus plan schema and schedule.")
+    };
     private const long MaximumRecords=50000000;
     private const long MaximumUpdates=FullEncoderUpdateLimit.MaximumUpdates;
 
     internal static CorpusRunPlan Plan(string path,RunBudget budget,out string sha)
     {
         sha=Data.FileHash(path,budget);var p=Assets.Read(path,CorpusWorkflowJson.Default.CorpusRunPlan);
-        if(p.SchemaVersion!=1||p.RunId.Length is <3 or >64||p.RunId.Any(c=>!char.IsAsciiLetterLower(c)&&!char.IsAsciiDigit(c)&&c!='-')||
+        _=Algorithm(p);
+        if(p.RunId.Length is <3 or >64||p.RunId.Any(c=>!char.IsAsciiLetterLower(c)&&!char.IsAsciiDigit(c)&&c!='-')||
            new[]{p.SourceCommit,p.DatasetCommit,p.ModelCommit}.Any(c=>c.Length!=40||!c.All(char.IsAsciiHexDigit))||
            new[]{p.CorpusManifestSha256,p.CorpusBindingsSha256,p.LengthReportSha256}.Any(c=>c.Length!=64||!c.All(char.IsAsciiHexDigit))||
            p.TrainRecords is <2 or >MaximumRecords||p.Epochs is <1 or >16||checked(p.TrainRecords*p.Epochs)>MaximumUpdates||
@@ -79,6 +87,7 @@ internal static partial class CorpusWorkflow
 
     internal static IEnumerable<(TrainingRow Row,string Source)> From(Corpus corpus,CorpusRunPlan plan,long completed,RunBudget budget)
     {
+        if(Algorithm(plan)!=ScheduleAlgorithm)throw new InvalidDataException("Legacy replay requires a round-robin plan.");
         var global=checked(plan.TrainRecords*plan.Epochs);
         if(completed<0||completed>=global)throw new InvalidDataException("Resume cursor outside unfinished fixed global plan.");
         var firstEpoch=completed/plan.TrainRecords;var skipped=completed%plan.TrainRecords;
@@ -139,7 +148,7 @@ internal static partial class CorpusWorkflow
         if(r.Status!="PASS_full_corpus_strict_lengths_only"||r.CorpusManifestSha256!=corpus.ManifestSha256||r.CorpusBindingsSha256!=p.CorpusBindingsSha256||r.TokenizerSha256!=IndependentModelLoader.TokenizerSha256||
             r.MaximumTokens!=p.MaximumTokens||r.PhysicalRows!=corpus.Manifest.RecordsWritten||r.PhysicalRows!=r.ExcludedRows+r.Accepted||r.Rejected!=0||r.Train!=p.TrainRecords||r.Development<1||
             r.Accepted!=r.Train+r.Development||r.LongestTokens is <2 or >8192||r.LongestTokens>p.MaximumTokens||r.LongestTrainingTokens<2||r.LongestTrainingTokens>r.LongestTokens||
-            string.IsNullOrWhiteSpace(r.LongestTrainingRecordId)||string.IsNullOrWhiteSpace(r.LongestTrainingSource)||r.TrainingBySource.Count is <1 or >128||r.TrainingBySource.Values.Any(v=>v<1)||r.TrainingBySource.Values.Sum()!=r.Train||r.GpuFeaturesComputed||r.FormalTrainingAdmitted)
+            string.IsNullOrWhiteSpace(r.LongestTrainingRecordId)||string.IsNullOrWhiteSpace(r.LongestTrainingSource)||r.TrainingBySource is null||r.TrainingBySource.Count is <1 or >128||r.TrainingBySource.Values.Any(v=>v<1||v>r.Train)||r.TrainingBySource.Values.Sum()!=r.Train||r.GpuFeaturesComputed||r.FormalTrainingAdmitted)
             throw new InvalidDataException("Complete, identity-bound experimental length coverage gate differs.");
         var sourceSet=Sources(corpus,budget).ToHashSet(StringComparer.Ordinal);
         if(r.TrainingBySource.Keys.Any(s=>!sourceSet.Contains(s)))throw new InvalidDataException("Length report/source identity differs.");
@@ -150,7 +159,8 @@ internal static partial class CorpusWorkflow
 
     private static InputIdentity Identity(CorpusRunPlan p,string planSha,Corpus corpus,string encoderSha,string tokenizerSha)=>new(planSha,corpus.ManifestSha256,
         Data.Hash(corpus.ManifestSha256+"\n"+p.CorpusBindingsSha256+"\n"+corpus.ExclusionsSha256+"\n"+p.LengthReportSha256),encoderSha,tokenizerSha,
-        Data.Hash(ScheduleAlgorithm+"\n"+p.Seed.ToString(CultureInfo.InvariantCulture)+"\n"+p.Epochs.ToString(CultureInfo.InvariantCulture)+"\n"+p.TrainRecords.ToString(CultureInfo.InvariantCulture)+"\n"+corpus.ManifestSha256),CudaFullEncoderTrainer.BackwardManifestSha256);
+        Data.Hash(Algorithm(p)+"\n"+p.Seed.ToString(CultureInfo.InvariantCulture)+"\n"+p.Epochs.ToString(CultureInfo.InvariantCulture)+"\n"+p.TrainRecords.ToString(CultureInfo.InvariantCulture)+"\n"+corpus.ManifestSha256+
+            (p.Schedule is null?"":"\n"+p.LengthReportSha256)),CudaFullEncoderTrainer.BackwardManifestSha256);
 
     private static string GpuUuid(CorpusRunPlan plan,string? stageGpuUuid)
     {
@@ -174,7 +184,7 @@ internal static partial class CorpusWorkflow
         var cursor=Assets.Read(Data.Within(root,"corpus-cursor.json"),CorpusWorkflowJson.Default.CorpusCursorReceipt);
         if(cp.SchemaVersion!=1||cp.Inputs!=identity||cp.RunId!=p.RunId||cursor.SchemaVersion!=1||cursor.Inputs!=identity||cursor.RunId!=p.RunId||cursor.CompletedUpdates!=cp.CompletedUpdates||
            cursor.CompletedUpdates<1||cursor.CompletedUpdates>=p.TrainRecords*p.Epochs||cursor.TrainingRecordsPerEpoch!=p.TrainRecords||cursor.PlannedEpochs!=p.Epochs||
-           cursor.Epoch!=cp.CompletedUpdates/p.TrainRecords||cursor.WithinEpoch!=cp.CompletedUpdates%p.TrainRecords||cursor.ScheduleAlgorithm!=ScheduleAlgorithm||cursor.CheckpointReceiptSha256!=Data.FileHash(checkpointPath,budget))
+           cursor.Epoch!=cp.CompletedUpdates/p.TrainRecords||cursor.WithinEpoch!=cp.CompletedUpdates%p.TrainRecords||cursor.ScheduleAlgorithm!=Algorithm(p)||cursor.CheckpointReceiptSha256!=Data.FileHash(checkpointPath,budget))
             throw new InvalidDataException("Corpus cursor/complete AdamW checkpoint does not match the immutable plan; old 48-update checkpoints cannot be repurposed.");
         var descriptors=Assets.Descriptors(cp.Config);
         CorpusSchedule.RequireBinding(cp,cursor);
@@ -209,6 +219,7 @@ internal static partial class CorpusWorkflow
         if(command=="profile-corpus"&&(resident||stopFile is not null))throw new ArgumentException("Safe-stop/resident options apply only to training.");
         if(stopFile is not null&&File.Exists(stopFile))throw new OperationCanceledException("Safe stop already requested; existing checkpoint retained.");
         var watch=Stopwatch.StartNew();var p=Plan(planPath,budget,out var planSha);var corpus=new Corpus(p.CorpusRoot,p.CorpusManifestSha256,p.CorpusBindingsSha256,budget);
+        if(resident && p.Schedule is not null)throw new InvalidDataException("The resident controller only validates v1 schedule receipts.");
         // Execution cadence does not modify the immutable training plan or optimizer identity.
         var interval=CheckpointInterval(command,p.CheckpointEvery,checkpointEvery);
         if(command=="train-corpus")Console.WriteLine($"checkpoint_every={interval},plan_checkpoint_every={p.CheckpointEvery},safe_stop_and_final_save=required");
@@ -232,7 +243,7 @@ internal static partial class CorpusWorkflow
             else if(estimate>budget.RemainingSeconds)throw new InvalidDataException($"This phase needs conservative {estimate:F0}s; available {budget.RemainingSeconds:F0}s. Lower --stage-updates or explicitly use measured resident admission without changing the global plan.");
         }
         var savedSchedule=resume is null?null:Assets.Read(Data.Within(resume,"corpus-cursor.json"),CorpusWorkflowJson.Default.CorpusCursorReceipt).Schedule;
-        using var stream=new CorpusSchedule(corpus,p,initial,savedSchedule,budget);
+        using var stream=new CorpusSchedule(corpus,p,initial,savedSchedule,budget,lengths.TrainingBySource);
         // Profile uses repeated first/longest rows, and never emits a corpus cursor.
         (TrainingRow Row,string Source) first=default;
         if(command=="profile-corpus"&&!stream.TryRead(out first))throw new InvalidDataException("No training row.");
@@ -254,6 +265,12 @@ internal static partial class CorpusWorkflow
         {
             if(resume is not null)Assets.Restore(resume,storage,identity,trainer,budget);
             if(trainer.CompletedUpdates!=initial)throw new InvalidDataException("Restored AdamW cursor differs.");
+            // Host wall time, including synchronization already performed by these calls.
+            // No extra device fences. Preserve the existing progress and receipt formats.
+            var setupSeconds=watch.Elapsed.TotalSeconds;
+            double inputSeconds=0,backwardSeconds=0,optimizerSeconds=0,saveSeconds=0;
+            long trainTokens=0;
+            int savesCompleted=0;
             long lastSaved=-1;
             void Save()
             {
@@ -261,14 +278,17 @@ internal static partial class CorpusWorkflow
                 if(stream.Completed!=trainer.CompletedUpdates)throw new InvalidDataException("Schedule and committed AdamW cursor differ.");
                 var timer=Stopwatch.StartNew();var schedule=stream.Snapshot();
                 var root=Data.Within(output,"checkpoint-"+trainer.CompletedUpdates.ToString("D10",CultureInfo.InvariantCulture));checkpointPath=Assets.SaveCheckpoint(root,storage,identity,trainer,budget,CorpusSchedule.Hash(schedule));
-                cursorPath=Data.Within(root,"corpus-cursor.json");SaveCursor(cursorPath,new CorpusCursorReceipt(1,p.RunId,identity,trainer.CompletedUpdates,trainer.CompletedUpdates/p.TrainRecords,trainer.CompletedUpdates%p.TrainRecords,p.TrainRecords,p.Epochs,Data.FileHash(checkpointPath,budget),ScheduleAlgorithm){Schedule=schedule},budget);
+                cursorPath=Data.Within(root,"corpus-cursor.json");SaveCursor(cursorPath,new CorpusCursorReceipt(1,p.RunId,identity,trainer.CompletedUpdates,trainer.CompletedUpdates/p.TrainRecords,trainer.CompletedUpdates%p.TrainRecords,p.TrainRecords,p.Epochs,Data.FileHash(checkpointPath,budget),Algorithm(p)){Schedule=schedule},budget);
                 Trim(output,p.RunId,identity,budget);lastSaved=trainer.CompletedUpdates;
+                saveSeconds+=timer.Elapsed.TotalSeconds;
+                savesCompleted++;
                 if(resident)saveReserve=Math.Max(saveReserve,CorpusStopPolicy.SaveReserve(timer.Elapsed.TotalSeconds));
                 Console.WriteLine($"complete checkpoint={trainer.CompletedUpdates},save_seconds={timer.Elapsed.TotalSeconds:F2},remaining_seconds={budget.RemainingSeconds:F1}");
             }
             for(var step=initial;step<bound;step++)
             {
                 budget.Check();TrainingRow row;
+                var inputStart=Stopwatch.GetTimestamp();
                 if(command=="train-corpus")
                 {
                     stopReason=CorpusStopPolicy.Reason(resident,stopFile,budget.RemainingSeconds,Math.Max(profile!.MaximumStepSeconds,maxStep),saveReserve);
@@ -284,13 +304,18 @@ internal static partial class CorpusWorkflow
                 if(row.Split!="train")throw new InvalidDataException("Held-out row cannot enter reverse/update path.");
                 var item=Workflow.Sequence(model.Tokenizer,row,p.MaximumTokens,command=="train-corpus"&&step%2==1,budget);var ids=item.Sequence.TokenIds;
                 if(command=="profile-corpus"&&step==2&&ids.Length<profileMaximumTokens){syntheticPadded=true;ids=ids.Concat(Enumerable.Repeat(model.Tokenizer.EosId,profileMaximumTokens-ids.Length)).ToArray();}
+                inputSeconds+=Stopwatch.GetElapsedTime(inputStart).TotalSeconds;
                 var timer=Stopwatch.StartNew();var result=trainer.Backward(ids,item.Sequence.MarkerPositions,row.Type,item.Target,600,budget.Token);
+                backwardSeconds+=timer.Elapsed.TotalSeconds;
                 if(command=="profile-corpus"&&step==1)
                 {
                     var gradient=trainer.ReadParameter("model.layers.0.attn.Wqkv.weight",true);
                     try{if(!gradient.Any(v=>float.IsFinite(v)&&v!=0))throw new ArithmeticException("Base encoder gradients remain zero after head update.");}finally{Array.Clear(gradient);}
                 }
+                var optimizerStart=Stopwatch.GetTimestamp();
                 trainer.ApplyAdamW(p.EncoderRate,p.HeadRate,p.WeightDecay,budget.Token);maxStep=Math.Max(maxStep,timer.Elapsed.TotalSeconds);loss+=result.Loss;
+                optimizerSeconds+=Stopwatch.GetElapsedTime(optimizerStart).TotalSeconds;
+                trainTokens+=ids.Length;
                 if(command=="train-corpus")stream.CompleteEpoch();
                 if(trainer.CompletedUpdates%10==0||step==initial||trainer.CompletedUpdates==bound)Console.WriteLine($"{command} updates={trainer.CompletedUpdates}/{global},phase_end={bound},epoch={trainer.CompletedUpdates/p.TrainRecords},tokens={ids.Length},loss={result.Loss:R},elapsed={watch.Elapsed.TotalSeconds:F1}s");
                 if(command=="train-corpus"&&CheckpointDue(trainer.CompletedUpdates,bound,interval))
@@ -306,6 +331,8 @@ internal static partial class CorpusWorkflow
             else
             {
                 if(checkpointPath is null||cursorPath is null||lastSaved!=trainer.CompletedUpdates||trainer.CompletedUpdates!=bound&&stopReason is null)throw new InvalidDataException("Requested stage or safe boundary not fully saved.");
+                var phaseSeconds=watch.Elapsed.TotalSeconds;
+                Console.WriteLine(FormattableString.Invariant($"training timing records={trainer.CompletedUpdates-initial},token_count={trainTokens},setup_s={setupSeconds:F6},input_s={inputSeconds:F6},forward_backward_s={backwardSeconds:F6},adamw_s={optimizerSeconds:F6},saves={savesCompleted},save_s={saveSeconds:F6},through_last_save_s={phaseSeconds:F6},tokens_per_s={trainTokens/phaseSeconds:F3}"));
                 using var process=Process.GetCurrentProcess();var complete=trainer.CompletedUpdates==global;
                 var receipt=new CorpusStageReceipt(complete?"PASS_all_requested_corpus_epochs_GPU_saved_only":stopReason is null?"PASS_bounded_corpus_GPU_phase_saved_only":"PARTIAL_safe_boundary_checkpoint_saved",p.RunId,identity,device.Info.Uuid,Environment.ProcessId,process.StartTime.ToUniversalTime(),initial,trainer.CompletedUpdates,stageUpdates,global,trainer.CompletedUpdates/p.TrainRecords,trainer.CompletedUpdates%p.TrainRecords,trainer.CompletedUpdates==initial?0:loss/(trainer.CompletedUpdates-initial),watch.Elapsed.TotalSeconds,device.GetMemorySnapshot().PeakOwnedBytes,Data.FileHash(checkpointPath,budget),Data.FileHash(cursorPath,budget),complete,false,false){StopReason=stopReason};
                 receipt=receipt with{CheckpointEvery=interval};
@@ -370,7 +397,7 @@ internal static partial class CorpusWorkflow
         if(Data.FileHash(cpPath,budget)!=package.CheckpointReceiptSha256||Data.FileHash(Data.Within(checkpoint,"corpus-cursor.json"),budget)!=report.CursorReceiptSha256)throw new InvalidDataException("Final checkpoint/cursor receipt differs.");
         var cp=Assets.Read(cpPath,TrainerJson.Default.CheckpointReceipt);var cursor=Assets.Read(Data.Within(checkpoint,"corpus-cursor.json"),CorpusWorkflowJson.Default.CorpusCursorReceipt);
         CorpusSchedule.RequireBinding(cp,cursor);if(cursor.Schedule is not null)CorpusSchedule.Validate(cursor.Schedule,global,p);
-        if(cp.Inputs!=identity||cp.RunId!=p.RunId||cp.Config!=package.Config||cp.WeightsSha256!=package.WeightsSha256||cp.CompletedUpdates!=global||cursor.SchemaVersion!=1||cursor.RunId!=p.RunId||cursor.Inputs!=identity||cursor.CompletedUpdates!=global||cursor.Epoch!=p.Epochs||cursor.WithinEpoch!=0||cursor.TrainingRecordsPerEpoch!=p.TrainRecords||cursor.PlannedEpochs!=p.Epochs||cursor.CheckpointReceiptSha256!=package.CheckpointReceiptSha256||cursor.ScheduleAlgorithm!=ScheduleAlgorithm)throw new InvalidDataException("Final persisted states do not match epoch cursor.");
+        if(cp.Inputs!=identity||cp.RunId!=p.RunId||cp.Config!=package.Config||cp.WeightsSha256!=package.WeightsSha256||cp.CompletedUpdates!=global||cursor.SchemaVersion!=1||cursor.RunId!=p.RunId||cursor.Inputs!=identity||cursor.CompletedUpdates!=global||cursor.Epoch!=p.Epochs||cursor.WithinEpoch!=0||cursor.TrainingRecordsPerEpoch!=p.TrainRecords||cursor.PlannedEpochs!=p.Epochs||cursor.CheckpointReceiptSha256!=package.CheckpointReceiptSha256||cursor.ScheduleAlgorithm!=Algorithm(p))throw new InvalidDataException("Final persisted states do not match epoch cursor.");
         // Keep only bounded smallest SHA priorities per source/split; reading all
         // shards establishes the denominator without retaining all input states.
         var selected=new Dictionary<string,PriorityQueue<(TrainingRow Row,string Source),string>>(StringComparer.Ordinal);
@@ -472,6 +499,7 @@ internal static partial class CorpusWorkflow
             if(!observed.SequenceEqual(epochs[cursor..]))throw new InvalidDataException("Actual gzip epoch/cursor resume differs.");checks++;
         }
         checks+=OptimizationScheduleChecks(corpus,fixturePlan,epochs,budget);
+        checks+=ProportionalChecks(corpus,fixturePlan,budget);
         var changedPath=Data.Within(fixture,shards[0].Path);var originalBytes=File.ReadAllBytes(changedPath);var changedRejected=false;
         try
         {

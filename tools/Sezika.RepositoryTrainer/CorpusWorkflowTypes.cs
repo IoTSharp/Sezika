@@ -8,7 +8,11 @@ internal sealed record CorpusRunPlan(
     int SchemaVersion,string RunId,string CorpusRoot,string CorpusManifestSha256,string CorpusBindingsSha256,
     string LengthReportPath,string LengthReportSha256,string BaseModelRoot,string SourceCommit,string DatasetCommit,string ModelCommit,
     int Seed,int Epochs,long TrainRecords,int MaximumTokens,int CheckpointEvery,int ValidationPerSource,
-    float EncoderRate,float HeadRate,float WeightDecay,ulong MaximumOwnedBytes,string ExpectedGpuUuid,bool ExperimentalOnly);
+    float EncoderRate,float HeadRate,float WeightDecay,ulong MaximumOwnedBytes,string ExpectedGpuUuid,bool ExperimentalOnly)
+{
+    // Schema 2 is mandatory for new orders. Existing schema 1 runners must reject these plans.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? Schedule {get;init;}
+}
 internal sealed record CorpusLengthFailure(string RecordId,string Source,string Split,string Failure);
 internal sealed record CorpusLengthReceipt(
     string Status,string CorpusManifestSha256,string CorpusBindingsSha256,string TokenizerSha256,int MaximumTokens,

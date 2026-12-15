@@ -1,18 +1,64 @@
-# 2026-11-28 福海全量训练运行中
+# 2026-12-15 正大十二意图迁移
+
+# 2026-12-15 R7/R8 候选遮挡训练
+
+R7/R8 已在福海 RTX 4090 串行完成各 384 步。R7 seed17，R8 seed43，均使用 json-unicode-v1 和三语 MASSIVE 1.1 训练抽取。R7 遮挡 773/1536 条，遮挡正确选项 83 条，checkpoint SHA 34e48a4d72862dd54ddac4cfd749e336dcdcec9eafb49ad03c0dfd441a7dbec0。R8 遮挡 765/1536 条，遮挡正确选项 79 条，checkpoint SHA 7ac7737a83bd47d081482b478847409ae57434e00b00f9c7a8630c33c021ce0f。训练器 SHA b3f9a6438eadb5bb32e133d04f9f37de4fa70b088a170b3ab635547f661bcab1。完整结果和限制见 docs/evidence/hybrid-multilingual-2026-12-15.md。
+
+新增日语/德语开发集共 128 条，SHA 196fc3cf29d99e849a466bcee9bcedf84873367760df608f3b7784eec9f1686a，排除了原三语 family/state 和原 test。R7/R8 新进程各完成 960 次迁移前向，AdaptationUpdates=0。质量和校准仍为 false。正大 Windows 端口本轮拒绝连接，未启动正大训练。福海评测后 GPU 读回空闲 16,108 MiB、利用率 0%、温度 36°C。
+
+独立模型工具已补齐 sequence_encoding 在模型清单、CPU/GPU 特征导出、诊断、评估、独立头和 SGD checkpoint 中的传递与匹配。旧清单缺省 json-default-v1，Unicode 清单为 json-unicode-v1。本机最终全量测试304项、独立合同76项和 GPU 合同 tiny 通过。固定 tokenizer oracle 因本机缺少 pinned asset 按测试合同跳过。R7/R8 训练和评测进程已退出，福海 Hearon 的 llama-server 与 Python 消费者仍由业务保留。未提交、未推送、未发布。
+
+# 2026-12-15 Unicode 双 GPU 训练
+
+已修正中文状态在分词前被 JSON 转义的问题，默认序列合同保持不变。正大 R5 和福海 R6 各完成 384 步真实训练，并完成新进程开放集评测与 352 条未见域迁移读回。中文已知命中从默认编码 R3 的 1/48 提升到 Unicode R5 的 46/48。完整 SHA、两卡、拒答和迁移结果见 docs/evidence/unicode-open-set-2026-12-15.md。R5/R6 仍未通过质量、校准和生产验收，旧生产门面也未切换编码。
+
+# 2026-12-15 默认编码三语开放集训练（历史对照）
+
+MASSIVE 1.1 的 data-final 已固定，SHA 为 9db79b339c19f2f1ad7261a61250e64c5dbb97a9279536e0d2c83395f20b9e70。正大 A6000 默认编码 R3 和福海默认编码 R4 的结果保留作 Unicode 对照基线，详见 docs/evidence/multilingual-open-set-2026-12-15.md。新的 Unicode R5/R6 训练和评测见上方交接。
+
+panel12 已完成并回读，九次适配全部为内存实验，不要重启。结果见[三组对照](docs/evidence/bank-panels-2026-12-15.md)和本地 .artifacts/foundation-20261215-01a2752c/panel-results.json。R2 原有快照可用于非英语、开放集与候选换序研究。后续以独立新任务名运行。
+
+# 2026-12-15 银行意图迁移
+
+正大 adapt6 已结束，五组仅作内存适配，未产生待接续的新权重。不要重启相同请求。[实测](docs/evidence/banking-transfer-2026-12-15.md)和本地 .artifacts/foundation-20261215-01a2752c/bank-results.json。优先补强基线、多种子、多语言和候选稳定性对照。R1、R2 仍是原有独立快照。
+
+# 2026-12-15 正大新训练
+
+已核正大 Windows SSH 可达，A6000 UUID 与旧记录相同，无需切福海。新实验 R1/R2 均已跑完 256 步，不可重复启动。正大工作目录 C:\ProgramData\Sezika\foundation-20261215-01a2752c，本地 .artifacts/foundation-20261215-01a2752c。候选、数据 SHA 和评测结果见[现场实验](docs/evidence/open-mix-2026-12-15.md)。本线程已配置持续接续，新一轮先按 ROADMAP 读最新状态并划分互不冲突的文件。旧百万步训练未作改动。不要把 R1/R2 的 SHA 与旧权重混用。
+
+# 2026-12-14 决策底座复核
+
+正大已在 12 月 8 日记录之后完成过接续。最后已知保存 1,583,232 步，宿主校验 1,582,895 步。12 月 14 日正大状态读取失败，福海看板显示 12 月 4 日的 partial。当前运行状态未知。上轮现场沿用旧 runner 与每 32 步保存的请求。
+
+本地增加 `diagnose-checkpoint` 和 `diagnostic-check`、独立 v2 交错调度、分项计时及 GPU 反向重算优化。无现场变更。[诊断入口、对照和本机证据](docs/research/decision-foundation-audit-2026-12-14.md)。接续先核只读快照、阶段回执和真实分源质量。保留 v1 计划，禁止把新顺序套到原游标。下文按历史日期保留。
+
+# 2026-12-08 正大 Windows 原生训练迁移
+
+已在工作树加入 Windows 原生训练路径。`RepositoryTrainer` 与 `Sezika.Tooling` 的 `win-x64` Native AOT 产物、TrainingMonitor 的 Windows native worker、Windows 全量接续模式及 Windows 主机 telemetry 已通过本机构建。训练路径直接使用 `nvcuda.dll`、`nvidia-smi.exe` 和本地 NTFS，不经过 WSL2、Docker、systemd、Linux shell 或 `/proc`。构建身份与 tiny worker 回执见 [Windows 原生构建证据](docs/evidence/windows-native-training-2026-12-08.md)。
+
+正大 A6000 的 Windows profile、从第 1,330,176 步恢复训练、四文件独立读回、GPU 资源回收、吞吐、长稳及磁盘收益仍为 `NOT_RUN`。完整 checkpoint 合同仍需落盘，Windows 原生路径只消除映射层开销。现有未提交改动和历史 Docker worker 保持，不在本次交接中清理或提交。
+
+# 2026-11-30 福海全量训练与 Hearon
+
+训练监控已迁到独立公网端口 18080。页面、静态资源、状态、资源采样和历史接口均已回读，8080 原训练路径返回 Hearon 页面。北京时间 23:41:57，18080 状态显示第 24 段已保存 **543,744** 步，调度器已独立校验 **537,088** 步，23:40 的近窗约 **2.99 步/秒**。8080 健康接口仍返回 HTTP 200。 [福海 GPU 训练](http://211.149.170.42:18080/sezika-training/)
+
+Hearon 的 GigaAM 与 HY-MT2 已使用原模型权重切换到独立 CPU 容器。Hearon 会话实测哈语文本翻译 3.64 秒，10 秒哈语音频识别并译中 8.03 秒，均返回 HTTP 200。主机回读确认两个 CPU 容器运行、旧 GPU 容器退出，训练卡上仅有原 Trainer PID 3864449。第 25 段的自然接续仍待实测。验收以第 24 段四文件断点独立校验、第 25 段新增保存点、两项 CPU 后端仍可用为准。 [共存核查与验收条件](docs/evidence/fuhai-training-hearon-coexistence-2026-11-30.md)
+
+## 2026-11-28 全量接续记录
 
 看板已增加共享北京时间轴的资源使用率、累计训练步数和 Loss 曲线。资源采样每 15 秒一次，训练状态每 10 秒观测一次，历史保留最近 24 小时。资源采样自新版部署开始，已有训练日志用于补充步数和 Loss 历史。已训练时长从北京时间 2026-11-28 09:18:09 的全量接续进程启动计起，含阶段间等待。ETA 由当前阶段最近最多 30 分钟的更新速度估算。只重载了看板和它的公网代理，部署前后训练调度进程身份一致。
 
-福海 `sezika-fuhai-full-training.service` 已启用并由 systemd 托管。训练从第 4,096 步断点接续，固定目标为 **14,592,720** 次 AdamW 更新。已实测调度器重启后从第 6,024 步继续，以及同一调度器进程收到阶段安全停止信号后独立校验第 8,472 步四文件断点，并自行启动后续训练。北京时间 10:33 看板回读第 8,704 步已落盘。看板同时显示当前步数、已落盘步数和调度器上次独立校验的断点。 [福海 GPU 训练](http://211.149.170.42:8080/sezika-training/)
+福海 `sezika-fuhai-full-training.service` 已启用并由 systemd 托管。训练从第 4,096 步断点接续，固定目标为 **14,592,720** 次 AdamW 更新。已实测调度器重启后从第 6,024 步继续，以及同一调度器进程收到阶段安全停止信号后独立校验第 8,472 步四文件断点，并自行启动后续训练。北京时间 10:33 看板回读第 8,704 步已落盘。看板同时显示当前步数、已落盘步数和调度器上次独立校验的断点。
 
 运行目录为 `/root/sezika-experiments/repository-training-fuhai-20261120-084449/attempt-20261127/full-20261128`。调度器通过该目录的 `full-training-state.json` 恢复，按 256 步保存并在每段回读后保留可恢复的前驱。Trainer 的逐来源游标已实际写出 18 个来源的位置。旧执行器在 Linux 测试中复现了启动线程退出触发训练子进程收到 SIGKILL，修复后的执行器通过了匹配测试并已用于福海训练。福海运行证据位于 `.artifacts/fuhai-full-continuation-20261128/rollover-readback/`，Linux 回归原始证据位于同级 `execution-linux-thread-owner-v2-negative/` 和 `execution-linux-thread-owner-v3/`。
 
-当前状态为训练中。全部训练来源读到 EOF、最后一次更新落盘、终点四文件独立校验以及独立 GPU 进程加载验证均通过后，看板才显示全量完成。Tomur、翻译和语音识别容器在训练期间暂停，调度器在训练和验收结束后恢复并读取健康状态。
+全部训练来源读到 EOF、最后一次更新落盘、终点四文件独立校验以及独立 GPU 进程加载验证均通过后，看板才显示全量完成。全量接续启用时暂停了 Tomur、翻译和语音识别容器，并由调度器负责退出时尝试恢复和回读。
 
 ## 首段历史记录
 
 福海 RTX 4090 已完成固定全量计划的首段 4,096 / 14,592,720 次 AdamW 更新。独立 `checkpoint verify` 核过第 4,096 步的权重、moments、checkpoint 和语料游标。最后一个训练进程 PID 2637261 实际从第 3,328 步恢复至第 4,096 步，退出码 0，CUDA 资源回收和进程清理均通过。此前退出码 137 的记录保留，终止来源待查。全量 epoch、质量、校准、AOT 和发布仍待验。
 
-只读看板为 [福海 GPU 训练](http://211.149.170.42:8080/sezika-training/)。福海以 systemd 托管看板、FRP 路由和首段接续进程，首段运行中已实际自动恢复。结束后已复核 Hearon、Tomur、翻译及 ASR 的健康接口均为 HTTP 200。
+首段只读看板当时经 8080 提供。福海以 systemd 托管看板、FRP 路由和首段接续进程，首段运行中已实际自动恢复。结束后已复核 Hearon、Tomur、翻译及 ASR 的健康接口均为 HTTP 200。
 
 本机回执位于 `.artifacts/fuhai-20261127-attempt/final-readback/`，远端四文件目录见其中 `checkpoint-4096-request.json`。从第 4,096 步续跑时按同一计划、输入身份和 GPU 准入合同执行。当前独立底座证据为福海三份运行资产逐 SHA、当轮拉取的公开镜像 Git 物件及历史私有仓库认证读回，当前私有 clone 失败的原始日志保留。
 
@@ -42,6 +88,18 @@ Ubuntu从boot 3886496e-f6af-4081-8e38-0c2a9d73d1f1变为d783bbb8-4095-4ff3-bb46-
 2026-10-13 工具迁移：长期工具与技能实现统一 C# / .NET 10，训练/离线/构建工具不强制 AOT，PTX 可构建期生成；GPU训练仍暂停。ROADMAP T1a 已新增 Sezika.Tooling 的 process audit/archive extract，Windows/Ubuntu WSL各32项、Windows AOT两命令通过。见[首批证据](docs/evidence/tooling-csharp-migration-2026-10-13.md)与[用法](tools/Sezika.Tooling/README.md)；下一项 T1b 为真正的有界执行器及准确子树回收，两个旧PS入口尚有旧调用者。用户现已明确授权本批代码提交/推送，并要求新会话多智能体监督完成全部迁移编码；实际提交及远端身份以Git读回为准，既有训练优化dirty单独保留。以下为原项目暂停及文档整理历史。
 
 2026-10-13 项目按用户要求暂时暂停推进，训练实例已关机，sezika-3暂停。本次仅整理README、ROADMAP、训练预算说明、历史计划快照及赞助/企业微信群图片；费用为当前单卡实测外推约3,800–4,100元，不含最终验证。用户已授权本次文档提交与推送；当前工作树其余训练源码与既有未提交资料保留，不混入文档提交。
+
+2026-10-13 16:01最新收口：用户确认算力余额0元、实例已关机；模力方舟API返回stopped，停机时间北京时间15:48:05。sezika-3已PAUSED，不再重试SSH或自动开机/续费。最后远端观察15:47:24日志47500、完整保存点45056，停机后的最终保存及磁盘存续未验证，下次获开机和新窗口授权后核实恢复点。按同一冻结合同和现有约4更新/秒速度，剩余完整一轮训练外推约40–43天连续GPU运行，GPU标价约3800–4100元，未含独立验证且后续文本长度可能使其更久。完整收口见cadence目录CONTINUATION.md；以下为历史运行观察。
+
+2026-10-13 15:21 最新巡检：真实训练41150/14592720，完整保存点36864/40960，GPU瞬时100%，监督7069/训练7091身份一致、stderr空。当前聊天每15分钟巡检 `sezika-3` ACTIVE，正常安静、异常通知；旧两个自动化仍暂停。模力方舟API已匹配本机对应实例QDMS2DNITFLZB41C，按量计费、没有返回expired_at；19:00是当前用户授权停止边界，不能当作已证实的平台租期。现金钱包对现有API key返回401；全模型资源包余额不能抵作已确认算力余额。技能和本轮证据见[平台核查](docs/evidence/moark-platform-api-2026-10-13.md)，完整接续仍读cadence目录CONTINUATION.md。训练保存退出不会自动关闭云实例；本轮未执行开关机/续费/付费推理。以下时间更早的观察保留为历史。
+
+2026-10-13 最新：用户要求减少断点保存并保持真实全量训练，执行间隔已由128改为4096。新常驻从完整20508无损恢复，监督7069/start_tick466740937、训练7091；14:04日志21520。读取 `.artifacts/repository-training-cadence-20261013-01/CONTINUATION.md` 与[本轮证据](docs/evidence/training-cadence-2026-10-13.md)，不要重启旧3117/3156。新GPU短窗均98.77%，只改保存节奏、模型/CUDA194运行文件原SHA保持；全局14592720、数据/顺序/AdamW/FP32及19:00租期不变，CLI18:45/guardian18:55保持。源码/模型未推送，旧自动化暂停。以下为此前观察历史。
+
+2026-10-13 当前训练状态：用户已开机并续期至北京时间19:00，原11397已无损迁移；旧/新下一步完整状态逐位一致、真实7773-token profile及130步常驻/恢复通过。新常驻训练13:06:30启动，13:26:55日志14840/14592720，监督3117/start_tick466415341、训练3156；CLI18:45/guardian18:55预留保存回收。接续读取 `.artifacts/repository-training-restart-20261013-01/CONTINUATION.md` 和[实卡证据](docs/evidence/training-resume-2026-10-13.md)，先核实时身份/最新完整断点，禁止重复启动。原CANCEL及旧控制器/旧sezika-2保持暂停，新进程用本轮STOP/CANCEL且独立于聊天运行。旧12:00期限已被用户19:00新授权取代；原11397不改，数据/算法合同不变，未提交推送/发布。以下离线暂停和旧发布交接保留历史。
+
+2026-10-13 离线优化接续：本轮在2373d7a上完成训练器离线修复及回归，源码尚未提交。百万步上限、常驻/安全停止、绑定分片游标、EOF先验、GPU排队/聚合finite/工作区及FP32分块矩阵已实现。实测与候选SHA见[离线优化证据](docs/evidence/training-optimization-2026-10-13.md)，唯一后续计划见ROADMAP.md。任务根 `.artifacts/repository-training-optimization-20261013-01`；使用冻结 `tool-bundle-offline-v2`，v1只留审查历史。
+
+用户尚未重新授权开机。sezika-2仍PAUSED，未连接租用服务器、清CANCEL、续训、发布、部署或推送。原完整11397断点及14,592,720目标保持；真实断点迁移、同类GPU长序列、稳定性和吞吐均NOT_RUN，不根据tiny或AOT测试承诺提速。旧交接/失败回执和用户dirty原样保留；以下是此前交接历史。
 
 2026-10-11 北京时间个人模型完整发布完成：maikebing/Sezika-mmBERT-8192-experimental模型28817/仓库50738359已通过标准Git LFS登记及普通pre-push，远端master 06ebe82325e58c0ae723fb9014a38cdb2f87b22a；原始18文件/1,245,737,297 bytes、19 Git路径、16小文件bytes/SHA及两个大对象完整匿名SHA全部通过，无需分片重组。[个人模型下载](https://moark.com/maikebing/Sezika-mmBERT-8192-experimental)与[完整实证](docs/evidence/moark-personal-publication-complete-2026-10-11.md)已写中英首页。正确路径长等待、官方替代域名callbacktrue但仍missing、运输tiny登记失败全部保留；个人标准LFS真实准入及tiny实传/回读通过后才推送原模型，旧IoTSharp企业权限失败不能推广至个人库。Windows凭据保存及HF既有发布保持；训练技能已完成，不重训、不调用教师、不操作旧GPU、不push源码。正式质量、校准、新head AOT/性能及第三方权利补证继续pending。
 

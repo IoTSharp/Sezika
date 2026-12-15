@@ -3,6 +3,8 @@ using Renci.SshNet.Common;
 using Sezika.RemoteTool;
 using Sezika.Tooling;
 
+if (args.Length > 0 && args[0] is "windows-put" or "windows-get")
+    return await WindowsExchange.RunAsync(args);
 return await RemoteCommand.RunAsync(args);
 
 internal static class RemoteCommand
@@ -13,6 +15,7 @@ internal static class RemoteCommand
             return arguments[1] == "broker" ? ProcessExecutor.RunBroker(arguments[2], CancellationToken.None) : ProcessExecutor.RunWatchdog(arguments[2], CancellationToken.None);
         if (arguments.Length == 0 || arguments is ["--help"])
         {
+            Console.WriteLine("Sezika.RemoteTool windows-put|windows-get --host IP --port P --user admin --pin SHA256:... --key-file <absolute-path> --local <file> --remote C:/ProgramData/Sezika/foundation-<run>/<file> --sha256 <64hex> --timeout-seconds N");
             Console.WriteLine("Sezika.RemoteTool upload|download --connection <no-secret-json> --request <typed-transfer-json> --local <file> --output <new-receipt-json>");
             Console.WriteLine("Sezika.RemoteTool dispatch --connection <no-secret-json> --request <typed-worker-json> --logs <new-owned-dir> --output <new-receipt-json>");
             Console.WriteLine("Sezika.RemoteWorker worker --request <absolute-posix-json> --sha256 <trusted-sha256> (separate NativeAOT image)");

@@ -9,9 +9,28 @@ internal static class IndependentLoaderContractChecks
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var manifest = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "independent-model.json"));
-        var config = IndependentModelContract.ReadManifest(Encoding.UTF8.GetBytes(manifest), deadline.Token);
+        var config = IndependentModelContract.ReadManifest(Encoding.UTF8.GetBytes(manifest), out var legacy, deadline.Token);
         check(config.HeadCount == 12 && config.LocalAttention == 128 && config.LayerCount == 22,
             "independent manifest accepts fixed numerical contract without allocating weights");
+        IndependentSequenceEncoding ReadEncoding(string field)
+        {
+            var bytes = Encoding.UTF8.GetBytes(manifest.Insert(manifest.IndexOf('{') + 1, field + ","));
+            _ = IndependentModelContract.ReadManifest(bytes, out var encoding, deadline.Token);
+            return encoding;
+        }
+        check(legacy == IndependentSequenceEncoding.JsonDefaultV1 &&
+            ReadEncoding("\"sequence_encoding\":\"json-default-v1\"") == legacy,
+            "omitted or explicit legacy sequence encoding has the same identity");
+        check(ReadEncoding("\"sequence_encoding\":\"json-unicode-v1\"") == IndependentSequenceEncoding.JsonUnicodeV1,
+            "explicit Unicode sequence encoding is part of the manifest");
+        expectCode(() => ReadEncoding("\"sequence_encoding\":\"JSON-UNICODE-V1\""),
+            "independent_manifest_invalid", "manifest rejects unrecognized sequence encoding");
+        expectCode(() => ReadEncoding("\"sequence_encoding\":null"),
+            "independent_manifest_invalid", "manifest rejects null sequence encoding");
+        expectCode(() => ReadEncoding("\"sequence_encoding\":true"),
+            "independent_manifest_invalid", "manifest rejects non-text sequence encoding");
+        expectCode(() => ReadEncoding("\"sequence_encoding\":\"json-default-v1\",\"sequence_encoding\":\"json-unicode-v1\""),
+            "independent_manifest_invalid", "manifest rejects duplicate sequence encoding");
         var extended = IndependentModelContract.ReadManifest(Encoding.UTF8.GetBytes(manifest.Replace("\"runtime_max_tokens\": 1024", "\"runtime_max_tokens\": 8192", StringComparison.Ordinal)), deadline.Token);
         check(extended.MaxTokens == 8192 && extended.HeadCount == config.HeadCount && extended.GlobalRopeTheta == config.GlobalRopeTheta,
             "explicit 8192 profile preserves the pinned encoder numerical identity");

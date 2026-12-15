@@ -5,6 +5,7 @@ using K = Sezika.Cuda.CudaKernels.KernelArg;
 namespace Sezika.Cuda;
 
 public sealed record FullEncoderParameter(string Name, int[] Shape, int Elements, bool WeightDecay, bool IsHead);
+public sealed record FullEncoderExample(int[] Ids, int[] Markers, MarkerQuestionType Type, float[] Target);
 public sealed record FullEncoderGradientResult(double Loss, int TokenCount, int CandidateCount, long CompletedUpdates, string BackwardSourceSha256, string BackwardManifestSha256);
 public sealed record FullEncoderPrediction(double Loss,float[] Probabilities);
 public enum FullEncoderStateKind { Weight, FirstMoment, SecondMoment }
@@ -25,7 +26,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     private readonly CudaDeviceBuffer _finiteStatus;
     private readonly ulong _maximumBytes;
     private readonly bool _optimized;
-    private bool _disposed,_busy,_poisoned,_hasGradient;
+    private bool _disposed,_busy,_poisoned,_hasGradient,_pendingBatch;
     private long _updates;
     private Frame? _frame;
     private int _workspaceStart;
@@ -113,7 +114,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
         _backward.Run(EncoderBackwardKernel.NormInput,f.Rows,[K.View(x),K.View(p.Weight),K.View(dy),K.View(dx),K.View(f.Xhat),K.Int(f.Rows),K.Int(Config.HiddenSize),K.Float(Config.NormEpsilon)]);
         _backward.Run(EncoderBackwardKernel.NormWeight,Config.HiddenSize,[K.View(f.Xhat),K.View(dy),K.View(p.Gradient),K.Int(f.Rows),K.Int(Config.HiddenSize)]);
     }
-    private void LayerForward(int index,CudaDeviceBuffer x,Frame f)
+    private void LayerForward(int index,CudaDeviceBuffer x,Frame f,bool replayForBackward=false)
     {
         var h=Config.HiddenSize;var n=f.Rows;var l=_layers[index];var global=index%Config.GlobalAttentionEvery==0;
         if(l.Norm is null)Copy(x,f.Norm,n*h);else _forward.Norm(x,l.Norm.Weight,null,f.Norm,n,h,Config.NormEpsilon);
@@ -124,6 +125,9 @@ public sealed class CudaFullEncoderTrainer : IDisposable
         Linear(f.Context,l.Output.Weight,f.Update,n,h,h);Copy(x,f.Post,n*h);_forward.Add(f.Post,f.Update,n*h);
         _forward.Norm(f.Post,l.MlpNorm.Weight,null,f.Norm2,n,h,Config.NormEpsilon);
         Linear(f.Norm2,l.Up.Weight,f.Up,n,h,2*Config.IntermediateSize);_forward.GatedGelu(f.Up,f.Activated,n,Config.IntermediateSize);
+        // The down-projection gradient consumes Activated and DY. Its output and
+        // the residual are already represented by the saved next-layer boundary.
+        if(_optimized&&replayForBackward)return;
         Linear(f.Activated,l.Down.Weight,f.Update,n,Config.IntermediateSize,h);Copy(f.Post,f.Result,n*h);_forward.Add(f.Result,f.Update,n*h);
     }
     private Frame Workspace(int rows)
@@ -146,14 +150,65 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     }
     public FullEncoderGradientResult Backward(int[] ids,int[] markers,MarkerQuestionType type,float[] target,int maximumSeconds=300,CancellationToken cancellationToken=default)
     {
-        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned)throw new InvalidOperationException("Trainer busy or poisoned after failed step.");
-        if(maximumSeconds is <1 or >600||ids.Length is <2 or >8192||ids.Length>Config.MaxTokens||ids.Any(i=>i<0||i>=Config.VocabularySize)||markers.Length is <2 or >32||markers.Distinct().Count()!=markers.Length||markers.Any(i=>i<0||i>=ids.Length)||
+        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned||_pendingBatch)throw new InvalidOperationException("Trainer busy, poisoned or awaiting a batch update.");
+        if(maximumSeconds is <1 or >600)throw new ArgumentOutOfRangeException(nameof(maximumSeconds));
+        ValidateExample(ids,markers,type,target);
+        return ComputeGradient([new(ids,markers,type,target)],maximumSeconds,cancellationToken,null,isBatch:false);
+    }
+
+    /// <summary>Accumulates the mean gradient of 1–64 complete examples without padding.
+    /// Loss is the per-example mean. Token and candidate counts are totals. Call ApplyAdamW once
+    /// after success. A failed or cancelled accumulation cannot be committed or checkpointed.</summary>
+    public FullEncoderGradientResult BackwardBatch(FullEncoderExample[] examples,int maximumSeconds=600,
+        CancellationToken cancellationToken=default,Action<int,int>? progress=null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed,this);
+        if(_busy||_poisoned||_hasGradient)throw new InvalidOperationException("Batch accumulation requires a clean trainer.");
+        ArgumentNullException.ThrowIfNull(examples);
+        if(examples.Length is <1 or >64)throw new ArgumentOutOfRangeException(nameof(examples));
+        if(maximumSeconds is <1 or >3600)throw new ArgumentOutOfRangeException(nameof(maximumSeconds));
+        return ComputeGradient(examples,maximumSeconds,cancellationToken,progress,isBatch:true);
+    }
+
+    private void ValidateExample(int[] ids,int[] markers,MarkerQuestionType type,float[] target)
+    {
+        if(ids.Length is <2 or >8192||ids.Length>Config.MaxTokens||ids.Any(i=>i<0||i>=Config.VocabularySize)||markers.Length is <2 or >32||markers.Distinct().Count()!=markers.Length||markers.Any(i=>i<0||i>=ids.Length)||
             (uint)type>2||(type==MarkerQuestionType.Boolean&&markers.Length!=2)||(type==MarkerQuestionType.Score&&markers.Length>10)||target.Length!=markers.Length||target.Any(v=>!float.IsFinite(v)||v<0)||Math.Abs(target.Sum()-1)>1e-5)throw new ArgumentException("Bounded full sequence, unique markers and normalized target required.");
+    }
+
+    private FullEncoderGradientResult ComputeGradient(FullEncoderExample[] examples,int maximumSeconds,
+        CancellationToken cancellationToken,Action<int,int>? progress,bool isBatch)
+    {
         _busy=true;_hasGradient=false;var watch=Stopwatch.StartNew();using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);lifetime.CancelAfter(TimeSpan.FromSeconds(maximumSeconds));var token=lifetime.Token;
         try
         {
             Check(token,watch,maximumSeconds);
+            // Every parameter-gradient kernel adds into its destination. Clear just once.
             foreach(var p in _parameters){Check(token,watch,maximumSeconds);_backward.Run(EncoderBackwardKernel.Clear,p.Info.Elements,[K.View(p.Gradient),K.Int(p.Info.Elements)]);}
+            double loss=0;
+            int tokens=0,candidates=0;
+            for(var index=0;index<examples.Length;index++)
+            {
+                Check(token,watch,maximumSeconds);
+                var example=examples[index]??throw new ArgumentException("Missing batch example.",nameof(examples));
+                if(isBatch)ValidateExample(example.Ids,example.Markers,example.Type,example.Target);
+                loss+=Accumulate(example,examples.Length,token,watch,maximumSeconds);
+                tokens+=example.Ids.Length;
+                candidates+=example.Markers.Length;
+                progress?.Invoke(index+1,examples.Length);
+            }
+            Check(token,watch,maximumSeconds);
+            _hasGradient=true;
+            _pendingBatch=isBatch;
+            return new(loss/examples.Length,tokens,candidates,_updates,CudaEncoderBackwardKernels.SourceSha256,CudaEncoderBackwardKernels.ManifestSha256);
+        }
+        catch{_poisoned=true;throw;}
+        finally{_busy=false;}
+    }
+
+    private double Accumulate(FullEncoderExample example,int count,CancellationToken token,Stopwatch watch,int maximumSeconds)
+    {
+            var (ids,markers,type,target)=example;
             var f=Workspace(ids.Length);_device.CopyToDevice(f.Ids,ids);_device.CopyToDevice(f.Markers,markers);_device.CopyToDevice(f.Target,target);
             var unique=ids.Distinct().Order().ToArray();_device.CopyToDevice(f.Unique,unique);
             _forward.Embedding(f.Ids,_embedding.Weight,f.Raw,f.Rows,Config.HiddenSize);_forward.Norm(f.Raw,_embeddingNorm.Weight,null,f.Boundaries[0],f.Rows,Config.HiddenSize,Config.NormEpsilon);
@@ -161,12 +216,22 @@ public sealed class CudaFullEncoderTrainer : IDisposable
             _forward.Norm(f.Boundaries[^1],_finalNorm.Weight,null,f.Final,f.Rows,Config.HiddenSize,Config.NormEpsilon);
             _backward.Run(EncoderBackwardKernel.MarkerLoss,1,[K.View(f.Final),K.View(f.Markers),K.View(_head.Weight),K.View(f.Target),K.View(f.Delta),K.View(f.Loss),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
             var loss=new float[1];_device.CopyFromDevice(loss,f.Loss);if(!float.IsFinite(loss[0])||loss[0]<-1e-5f)throw new ArithmeticException("Invalid GPU soft-label loss.");
-            _backward.Run(EncoderBackwardKernel.MarkerInput,f.Rows*Config.HiddenSize,[K.View(f.Markers),K.View(_head.Weight),K.View(f.Delta),K.View(f.DY),K.Int(f.Rows),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
-            _backward.Run(EncoderBackwardKernel.MarkerWeight,Config.HiddenSize,[K.View(f.Final),K.View(f.Markers),K.View(f.Delta),K.View(_head.Gradient),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
+            var delta=f.Delta;
+            if(count>1)
+            {
+                // Scale dLoss/dLogits before BOTH gradient branches. Reuse the now-dead
+                // loss/target buffers for the scalar and the [candidates,1] GPU result.
+                ReadOnlySpan<float> scale=[1f/count];
+                _device.CopyToDevice(f.Loss,scale);
+                _forward.Linear(f.Delta,f.Loss,f.Target,markers.Length,1,1);
+                delta=f.Target;
+            }
+            _backward.Run(EncoderBackwardKernel.MarkerInput,f.Rows*Config.HiddenSize,[K.View(f.Markers),K.View(_head.Weight),K.View(delta),K.View(f.DY),K.Int(f.Rows),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
+            _backward.Run(EncoderBackwardKernel.MarkerWeight,Config.HiddenSize,[K.View(f.Final),K.View(f.Markers),K.View(delta),K.View(_head.Gradient),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
             NormGradient(f.Boundaries[^1],_finalNorm,f.DY,f.DX,f);Copy(f.DX,f.DY,f.Rows*Config.HiddenSize);
             for(var i=_layers.Length-1;i>=0;i--)
             {
-                Check(token,watch,maximumSeconds);LayerForward(i,f.Boundaries[i],f);var l=_layers[i];var h=Config.HiddenSize;var n=f.Rows;
+                Check(token,watch,maximumSeconds);LayerForward(i,f.Boundaries[i],f,replayForBackward:true);var l=_layers[i];var h=Config.HiddenSize;var n=f.Rows;
                 DenseGradient(f.Activated,l.Down,f.DY,f.DActivated,n,Config.IntermediateSize,h);
                 _backward.Run(EncoderBackwardKernel.GatedGelu,n*Config.IntermediateSize,[K.View(f.Up),K.View(f.DActivated),K.View(f.DUp),K.Int(n),K.Int(Config.IntermediateSize)]);
                 DenseGradient(f.Norm2,l.Up,f.DUp,f.DNorm,n,h,2*Config.IntermediateSize);
@@ -186,11 +251,8 @@ public sealed class CudaFullEncoderTrainer : IDisposable
             }
             NormGradient(f.Raw,_embeddingNorm,f.DY,f.DX,f);
             _backward.Run(EncoderBackwardKernel.Embedding,unique.Length*Config.HiddenSize,[K.View(f.Ids),K.View(f.Unique),K.View(f.DX),K.View(_embedding.Gradient),K.Int(f.Rows),K.Int(unique.Length),K.Int(Config.HiddenSize)]);
-            _device.Synchronize();Check(token,watch,maximumSeconds);_hasGradient=true;
-            return new(Math.Max(0,loss[0]),ids.Length,markers.Length,_updates,CudaEncoderBackwardKernels.SourceSha256,CudaEncoderBackwardKernels.ManifestSha256);
-        }
-        catch{_poisoned=true;throw;}
-        finally{_busy=false;}
+            _device.Synchronize();Check(token,watch,maximumSeconds);
+            return Math.Max(0,loss[0]);
     }
     public void ApplyAdamW(float encoderRate,float headRate,float weightDecay=0.01f,CancellationToken cancellationToken=default)
     {
@@ -217,7 +279,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
                 if(BitConverter.SingleToInt32Bits(status[0])!=0)throw new ArithmeticException("Non-finite gradient, parameter or optimizer state; abort without publishing partial update.");
             }
             Check(deadline.Token,watch,300);
-            _updates=next;_hasGradient=false;
+            _updates=next;_hasGradient=false;_pendingBatch=false;
         }
         catch{_poisoned=true;throw;}
         finally{_busy=false;}
@@ -230,7 +292,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     }
     public float[] ReadParameter(string name,bool gradient=false)
     {
-        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned)throw new InvalidOperationException("Unavailable trainer state.");
+        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned||(_pendingBatch&&!gradient))throw new InvalidOperationException("Unavailable trainer state.");
         var p=_parameters.Single(p=>p.Info.Name==name);var result=new float[p.Info.Elements];_device.CopyFromDevice(result,gradient?p.Gradient:p.Weight);return result;
     }
     public float[] ReadState(string name,FullEncoderStateKind kind)

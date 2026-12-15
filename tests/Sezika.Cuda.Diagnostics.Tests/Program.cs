@@ -4,6 +4,7 @@ using Sezika.Cuda;
 // Fixed-size fixtures only (at most 65 vector elements and one tiny encoder layer).
 // CUDA Driver calls cannot be interrupted in-flight; the caller should also enforce a process timeout.
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(
+    args.Length == 1 && args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny" ? 110 :
     args.Length == 2 && args[0] is "--independent-training-aot" or "--independent-training-diagnostic" ? 100 :
     args.Length == 1 && args[0] is "--independent-workflow-tiny" or "--independent-workflow" or "--independent-export-tiny" or "--independent-export" or "--independent-cleanup" or "--independent-adoption" ? 90 : 30));
 ConsoleCancelEventHandler cancelHandler = (_, args) => { args.Cancel = true; deadline.Cancel(); };
@@ -43,12 +44,12 @@ static bool ValidTime(double milliseconds) => double.IsFinite(milliseconds) && m
 
 try
 {
-    if (args.Length == 1 && args[0] is "--full-encoder-limit-cpu-tiny" or "--full-encoder-limit-cpu")
+    if(args.Length==1&&args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny")
     {
-        global::Sezika.Cuda.Diagnostics.Tests.FullEncoderLimitChecks.Run(Check, deadline.Token,
-            tiny: args[0].EndsWith("-tiny", StringComparison.Ordinal));
-        Console.WriteLine($"Full encoder integer CPU checks={passed}; actual_gpu_training=false; optimizer_restore=NOT_RUN");
-        return 0;
+        using var optimizationDevice=CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.FullEncoderOptimizationChecks.Run(optimizationDevice,Check,deadline.Token,args[0].EndsWith("-tiny",StringComparison.Ordinal));
+        CheckNoResources(optimizationDevice,"full encoder optimization releases buffers/modules with no release failures");
+        Console.WriteLine($"Full encoder optimization checks={passed};tiny synthetic GPU only;real-model-performance=NOT_RUN");return 0;
     }
     if (args.Length == 1 && args[0] is "--independent-training-aot-cpu-tiny" or "--independent-training-aot-cpu")
     {

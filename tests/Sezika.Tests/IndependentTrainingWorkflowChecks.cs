@@ -49,6 +49,19 @@ internal static class IndependentTrainingWorkflowChecks
                 resumed.Report.HeadSha256, token);
             check(boundIdentity == identity && head.Head.CopyWeights().SequenceEqual(full.State.Head.CopyWeights()),
                 "workflow full report identity binds actual model contract and exported inference head passes production loader");
+            var unicode = identity with { SequenceEncoding = IndependentSequenceEncoding.JsonUnicodeV1 };
+            var unicodePaths = Paths("unicode");
+            var trainedUnicode = IndependentTrainingWorkflow.Run(train with { Identity = unicode }, development, recordsHash,
+                two, unicodePaths, TrainingFeatureSource.SyntheticFixture, cancellationToken: token);
+            var unicodeReport = WorkflowTrainingReport.ReadBounded(unicodePaths.Report, trainedUnicode.ReportSha256, token);
+            check(!File.ReadAllText(firstPaths.Report).Contains("sequence_encoding", StringComparison.Ordinal) &&
+                unicodeReport.BindIdentity(unicode, token) == unicode && unicodeReport.FeatureSha256 != report.FeatureSha256 &&
+                unicodeReport.HeadSha256 != report.HeadSha256 && unicodeReport.CheckpointSha256 != report.CheckpointSha256,
+                "workflow keeps legacy report bytes and binds Unicode encoding to features, head and checkpoint");
+            expectCode(() => report.BindIdentity(unicode, token), "training_report_identity_mismatch",
+                "legacy workflow report cannot bind a Unicode model");
+            expectCode(() => unicodeReport.BindIdentity(identity, token), "training_report_identity_mismatch",
+                "Unicode workflow report cannot bind a default model");
             // A different positive hidden_size is syntactically valid v2 JSON.
             // The evaluator's public adapter must reject it before replacing it
             // with the actual model width or attempting the production head load.

@@ -2,6 +2,9 @@ using System.Security.Cryptography;
 
 namespace Sezika;
 
+/// <summary>JSON rendering used before decision-v1 tokenization. Zero preserves the original contract.</summary>
+public enum IndependentSequenceEncoding { JsonDefaultV1, JsonUnicodeV1 }
+
 /// <summary>Independent encoder package. It never falls back to the legacy Laya package.</summary>
 public sealed class IndependentEncoderModelPackage : IDisposable
 {
@@ -12,6 +15,7 @@ public sealed class IndependentEncoderModelPackage : IDisposable
     public required string License { get; init; }
     public required string EncoderSha256 { get; init; }
     public required string TokenizerSha256 { get; init; }
+    public IndependentSequenceEncoding SequenceEncoding { get; init; }
     public required TokenizerJson Tokenizer { get; init; }
     public required ModernBertEncoder Encoder { get; init; }
     public required long EstimatedResidentBytes { get; init; }
@@ -58,7 +62,7 @@ public static class IndependentModelLoader
         var weightsPath = Within(root, "encoder.safetensors"); var tokenizerPath = Within(root, "tokenizer/tokenizer.json");
         if (!File.Exists(manifestPath) || !File.Exists(weightsPath) || !File.Exists(tokenizerPath))
             throw new DecisionException("independent_model_not_installed", "Independent model package is incomplete.");
-        var config = IndependentModelContract.ReadManifest(ReadBounded(manifestPath, 1 * 1024 * 1024), cancellationToken);
+        var config = IndependentModelContract.ReadManifest(ReadBounded(manifestPath, 1 * 1024 * 1024), out var sequenceEncoding, cancellationToken);
         VerifyHash(weightsPath, ConvertedEncoderSha256, 1_227_772_549, cancellationToken);
         VerifyHash(tokenizerPath, TokenizerSha256, 17_525_329, cancellationToken);
         var tensors = SafeTensorReader.Read(weightsPath, maxElements: 400_000_000, cancellationToken: cancellationToken);
@@ -91,7 +95,7 @@ public static class IndependentModelLoader
             {
                 ModelId = ModelId, SourceModelId = SourceModelId, Revision = SourceRevision, License = "MIT",
                 EncoderSha256 = ConvertedEncoderSha256, TokenizerSha256 = TokenizerSha256, Tokenizer = tokenizer,
-                Encoder = encoder, EstimatedResidentBytes = residentBytes,
+                Encoder = encoder, EstimatedResidentBytes = residentBytes, SequenceEncoding = sequenceEncoding,
             };
         }
         catch { encoder.Dispose(); throw; }

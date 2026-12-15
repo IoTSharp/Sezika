@@ -106,6 +106,7 @@ public sealed class IndependentDecisionV1Runtime : IDisposable
             if (!string.Equals(head.Identity.ModelId, model.ModelId, StringComparison.Ordinal) ||
                 !string.Equals(head.Identity.EncoderSha256, model.EncoderSha256, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(head.Identity.TokenizerSha256, model.TokenizerSha256, StringComparison.OrdinalIgnoreCase) ||
+                head.Identity.SequenceEncoding != model.SequenceEncoding ||
                 head.Identity.HiddenSize != model.Encoder.Config.HiddenSize ||
                 head.Identity.Protocol != "decision-v1" || head.Identity.LengthPolicy != "strict")
                 throw new DecisionException("independent_runtime_identity_mismatch", "The independent head is not bound to the loaded encoder and decision-v1 contract.");
@@ -132,6 +133,7 @@ public sealed class IndependentDecisionV1Runtime : IDisposable
     public string ModelId => _session.ModelId;
     public string EncoderSha256 => _session.EncoderSha256;
     public string TokenizerSha256 => _session.TokenizerSha256;
+    public IndependentSequenceEncoding SequenceEncoding => _session.SequenceEncoding;
     public string Backend => _session.Backend;
     public bool IsDisposed => _session.IsDisposed;
 

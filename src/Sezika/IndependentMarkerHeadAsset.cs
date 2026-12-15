@@ -49,7 +49,7 @@ public static class IndependentMarkerHeadAssetStore
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write(Magic); writer.Write(1);
+            writer.Write(Magic); writer.Write(IndependentMarkerHeadTrainer.AssetVersion(state.Identity));
             IndependentMarkerHeadTrainer.WriteIdentity(writer, state.Identity);
             IndependentMarkerHeadTrainer.WriteText(writer, state.FeatureSha256);
             writer.Write(state.Seed); writer.Write(state.LearningRate); writer.Write(state.CompletedSteps); writer.Write(state.LastLoss);
@@ -82,11 +82,9 @@ public static class IndependentMarkerHeadAssetStore
         {
             using var stream = new MemoryStream(bytes, 0, bytes.Length - 32, writable: false);
             using var reader = new BinaryReader(stream, Encoding.UTF8);
-            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic) || reader.ReadInt32() != 1)
-                throw new DecisionException("head_asset_invalid", "Head asset magic or version is invalid.");
-            var identity = new MarkerFeatureIdentity(IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader),
-                IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader), reader.ReadInt32(),
-                IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader));
+            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic))
+                throw new DecisionException("head_asset_invalid", "Head asset magic is invalid.");
+            var identity = IndependentMarkerHeadTrainer.ReadIdentity(reader, reader.ReadInt32(), "head_asset_invalid");
             var featureHash = IndependentMarkerHeadTrainer.ReadText(reader);
             if (!IndependentMarkerHeadTrainer.IdentityMatches(identity, expectedIdentity) ||
                 !featureHash.Equals(expectedFeatureSha256, StringComparison.OrdinalIgnoreCase))

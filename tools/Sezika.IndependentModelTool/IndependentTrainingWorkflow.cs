@@ -12,6 +12,25 @@ public sealed record TrainingOutputPaths(string Checkpoint, string Head, string 
 public sealed record TrainingResumePaths(string Checkpoint, string CheckpointSha256, string Report, string ReportSha256);
 public sealed record TrainingWorkflowResult(MarkerTrainingState State, WorkflowTrainingReport Report, string ReportSha256);
 
+internal static class FeatureSequence
+{
+    internal static MarkerFeatureIdentity Identity(IndependentEncoderModelPackage model, string dataHash) =>
+        new(model.ModelId, model.EncoderSha256, model.TokenizerSha256, dataHash, model.Encoder.Config.HiddenSize)
+        { SequenceEncoding = model.SequenceEncoding };
+
+    internal static IndependentDecisionSequenceOptions Options(IndependentSequenceEncoding encoding, int maxTokens = 1024) =>
+        new()
+        {
+            MaxTokens = maxTokens,
+            PreserveUnicode = encoding switch
+            {
+                IndependentSequenceEncoding.JsonDefaultV1 => false,
+                IndependentSequenceEncoding.JsonUnicodeV1 => true,
+                _ => throw new DecisionException("training_identity_invalid", "Unknown feature sequence encoding.")
+            }
+        };
+}
+
 /// <summary>File workflow around the existing bounded SGD trainer; it does not admit data or establish quality.</summary>
 public static class IndependentTrainingWorkflow
 {
@@ -177,13 +196,17 @@ public sealed record WorkflowTrainingIdentity
     public required int HiddenSize { get; init; }
     public required string Protocol { get; init; }
     public required string LengthPolicy { get; init; }
+    // Older v2 reports (including those inside GPU v3) always used the default JSON writer.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public IndependentSequenceEncoding SequenceEncoding { get; init; }
 
     public static WorkflowTrainingIdentity From(MarkerFeatureIdentity identity) => new() { ModelId = identity.ModelId,
         EncoderSha256 = identity.EncoderSha256, TokenizerSha256 = identity.TokenizerSha256, DataManifestSha256 = identity.DataManifestSha256,
-        HiddenSize = identity.HiddenSize, Protocol = identity.Protocol, LengthPolicy = identity.LengthPolicy };
-    public MarkerFeatureIdentity ToIdentity() => new(ModelId, EncoderSha256, TokenizerSha256, DataManifestSha256, HiddenSize, Protocol, LengthPolicy);
+        HiddenSize = identity.HiddenSize, Protocol = identity.Protocol, LengthPolicy = identity.LengthPolicy, SequenceEncoding = identity.SequenceEncoding };
+    public MarkerFeatureIdentity ToIdentity() => new(ModelId, EncoderSha256, TokenizerSha256, DataManifestSha256, HiddenSize, Protocol, LengthPolicy)
+        { SequenceEncoding = SequenceEncoding };
     public bool Matches(MarkerFeatureIdentity identity) => ModelId == identity.ModelId && HiddenSize == identity.HiddenSize &&
-        Protocol == identity.Protocol && LengthPolicy == identity.LengthPolicy &&
+        Protocol == identity.Protocol && LengthPolicy == identity.LengthPolicy && SequenceEncoding == identity.SequenceEncoding &&
         IndependentTrainingWorkflow.HashEqual(EncoderSha256, identity.EncoderSha256) &&
         IndependentTrainingWorkflow.HashEqual(TokenizerSha256, identity.TokenizerSha256) &&
         IndependentTrainingWorkflow.HashEqual(DataManifestSha256, identity.DataManifestSha256);
@@ -296,6 +319,7 @@ public sealed record WorkflowTrainingReport
             identity is null || string.IsNullOrWhiteSpace(identity.ModelId) || identity.ModelId.Length > 128 ||
             !identity.ModelId.StartsWith("sezika/", StringComparison.Ordinal) || identity.HiddenSize is < 1 or > 2048 ||
             identity.Protocol != "decision-v1" || identity.LengthPolicy != "strict" ||
+            identity.SequenceEncoding is not (IndependentSequenceEncoding.JsonDefaultV1 or IndependentSequenceEncoding.JsonUnicodeV1) ||
             !IndependentTrainingWorkflow.IsHash(identity.EncoderSha256) || !IndependentTrainingWorkflow.IsHash(identity.TokenizerSha256) ||
             !IndependentTrainingWorkflow.IsHash(identity.DataManifestSha256) || !IndependentTrainingWorkflow.IsHash(RecordsSha256) ||
             !IndependentTrainingWorkflow.IsHash(FeatureSha256) || !IndependentTrainingWorkflow.IsHash(HeadSha256) ||

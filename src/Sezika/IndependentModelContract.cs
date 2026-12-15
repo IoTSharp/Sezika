@@ -7,7 +7,14 @@ namespace Sezika;
 // Manifest edits must not silently change attention or imply calibration.
 internal static class IndependentModelContract
 {
+    internal const string JsonDefault = "json-default-v1";
+    internal const string JsonUnicode = "json-unicode-v1";
+
     internal static ModernBertConfig ReadManifest(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
+        => ReadManifest(bytes, out _, cancellationToken);
+
+    internal static ModernBertConfig ReadManifest(ReadOnlyMemory<byte> bytes, out IndependentSequenceEncoding sequenceEncoding,
+        CancellationToken cancellationToken = default)
     {
         if (bytes.Length is < 1 or > 1_048_576) Invalid("Manifest size exceeds the independent contract.");
         var clock = Stopwatch.StartNew();
@@ -21,8 +28,16 @@ internal static class IndependentModelContract
         {
             using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 32 });
             var root = document.RootElement;
-            Object(root, ["schema_version", "model_id", "source_model_id", "source_revision", "license", "source_weights_sha256",
-                "weights_file", "weights_sha256", "tokenizer_file", "tokenizer_sha256", "tensor_format", "tensor_count", "tensor_prefix", "encoder", "head", "calibration"], Check);
+            string[] fields = ["schema_version", "model_id", "source_model_id", "source_revision", "license", "source_weights_sha256",
+                "weights_file", "weights_sha256", "tokenizer_file", "tokenizer_sha256", "tensor_format", "tensor_count", "tensor_prefix", "encoder", "head", "calibration"];
+            var explicitEncoding = root.TryGetProperty("sequence_encoding", out var encoding);
+            Object(root, explicitEncoding ? [.. fields, "sequence_encoding"] : fields, Check);
+            sequenceEncoding = (explicitEncoding ? encoding.GetString() : JsonDefault) switch
+            {
+                JsonDefault => IndependentSequenceEncoding.JsonDefaultV1,
+                JsonUnicode => IndependentSequenceEncoding.JsonUnicodeV1,
+                _ => throw new DecisionException("independent_manifest_invalid", "Unsupported decision-v1 sequence encoding."),
+            };
             if (root.GetProperty("schema_version").GetInt32() != 1 ||
                 Text(root, "model_id") != IndependentModelLoader.ModelId ||
                 Text(root, "source_model_id") != IndependentModelLoader.SourceModelId ||

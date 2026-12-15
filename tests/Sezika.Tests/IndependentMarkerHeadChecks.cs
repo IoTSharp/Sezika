@@ -86,6 +86,9 @@ internal static class IndependentMarkerHeadChecks
             check(exported.TokenIds.SequenceEqual(sequence.TokenIds) && exported.MarkerPositions.SequenceEqual(sequence.MarkerPositions) &&
                 exported.Features.Length == 2 && exported.Features[0].Length == 2 && exported.Features[1][0] > 0,
                 "complete-sequence marker feature export");
+            expectCode(() => IndependentMarkerFeatureExporter.Export(tokenizer, new TestEncoder(), featureIdentity,
+                request, choice, "mismatch", "en", 1, new() { PreserveUnicode = true }, deadline.Token),
+                "training_identity_invalid", "Unicode export rejects mismatched feature identity");
 
             // The runtime smoke uses a tiny real ModernBERT encoder so this
             // verifies package/head ownership and marker scoring, rather than
@@ -163,6 +166,25 @@ internal static class IndependentMarkerHeadChecks
             var asset = IndependentMarkerHeadAssetStore.Load(headPath, first.Identity, first.FeatureSha256, headHash, deadline.Token);
             check(asset.Head.CopyWeights().SequenceEqual(first.Head.CopyWeights()) && asset.Identity == first.Identity,
                 "independent inference head asset round trip");
+            var unicodeIdentity = identity with { SequenceEncoding = IndependentSequenceEncoding.JsonUnicodeV1 };
+            var unicodeSet = set with { Identity = unicodeIdentity };
+            var unicodeState = IndependentMarkerHeadTrainer.Train(unicodeSet, two, cancellationToken: deadline.Token);
+            check(unicodeState.FeatureSha256 != first.FeatureSha256, "feature digest binds encoding even for identical synthetic rows");
+            var unicodePath = Path.Combine(directory, "unicode.checkpoint");
+            var unicodeHash = MarkerTrainingCheckpoint.SaveNew(unicodePath, unicodeState, deadline.Token);
+            var unicodeRestored = MarkerTrainingCheckpoint.Load(unicodePath, unicodeSet, unicodeHash, deadline.Token);
+            check(unicodeRestored.Identity == unicodeIdentity, "Unicode SGD checkpoint retains encoding");
+            expectCode(() => MarkerTrainingCheckpoint.Load(unicodePath, set, unicodeHash, deadline.Token),
+                "training_resume_mismatch", "legacy training cannot resume a Unicode checkpoint");
+            var unicodeHeadPath = Path.Combine(directory, "unicode.asset");
+            var unicodeHeadHash = IndependentMarkerHeadAssetStore.SaveNew(unicodeHeadPath, unicodeRestored, deadline.Token);
+            var unicodeAsset = IndependentMarkerHeadAssetStore.Load(unicodeHeadPath, unicodeIdentity,
+                unicodeState.FeatureSha256, unicodeHeadHash, deadline.Token);
+            check(unicodeAsset.Identity == unicodeIdentity && unicodeAsset.Head.CopyWeights().SequenceEqual(unicodeState.Head.CopyWeights()),
+                "Unicode inference asset preserves encoding and weights");
+            expectCode(() => IndependentMarkerHeadAssetStore.Load(unicodeHeadPath, identity,
+                unicodeState.FeatureSha256, unicodeHeadHash, deadline.Token),
+                "head_asset_identity_mismatch", "legacy reader identity cannot select Unicode head");
             var changedIdentity = first.Identity with { EncoderSha256 = new string('Z', 64) };
             expectCode(() => IndependentMarkerHeadAssetStore.Load(headPath, changedIdentity, first.FeatureSha256, headHash, deadline.Token),
                 "head_asset_identity_mismatch", "head asset encoder identity mismatch rejected");

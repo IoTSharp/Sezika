@@ -66,7 +66,8 @@ try
         var question = new IndependentChoiceQuestion("intent", "choose the intent", [
             new IndependentChoiceCandidate("a", "first"), new IndependentChoiceCandidate("b", "second")]);
         var request = new IndependentDecisionRequest(1, model.ModelId, state.RootElement.Clone(), [question]);
-        var sequence = IndependentDecisionV1SequenceBuilder.Build(model.Tokenizer, request, question, cancellationToken: cancellation.Token);
+        var sequence = IndependentDecisionV1SequenceBuilder.Build(model.Tokenizer, request, question,
+            FeatureSequence.Options(model.SequenceEncoding), cancellation.Token);
         var hidden = model.Encoder.Encode(sequence.TokenIds, cancellation.Token);
         if (hidden.Length != checked(sequence.TokenIds.Length * model.Encoder.Config.HiddenSize) || hidden.Any(value => !float.IsFinite(value)))
             throw new InvalidDataException("Independent encoder smoke output is not finite or complete.");
@@ -282,7 +283,8 @@ static void TrainOriginal(OriginalTrainingCommand command, CancellationToken can
     if (!File.Exists(manifestPath)) throw new FileNotFoundException("Original dataset manifest is missing.", manifestPath);
     var dataHash = HashFile(manifestPath, cancellationToken);
     using var model = IndependentModelLoader.Load(packagePath, new EncoderExecutionOptions { Kernel = EncoderKernelMode.Scalar, Deadline = TimeSpan.FromMinutes(10) }, cancellationToken);
-    var identity = new MarkerFeatureIdentity(model.ModelId, model.EncoderSha256, model.TokenizerSha256, dataHash, model.Encoder.Config.HiddenSize);
+    var identity = FeatureSequence.Identity(model, dataHash);
+    var sequenceOptions = FeatureSequence.Options(identity.SequenceEncoding);
     var features = new List<(OriginalRecord Record, MarkerFeatureExample Feature)>();
     for (var index = 0; index < records.Count; index++)
     {
@@ -290,7 +292,7 @@ static void TrainOriginal(OriginalTrainingCommand command, CancellationToken can
         var record = records[index];
         Console.WriteLine($"train-original: export {index + 1}/{records.Count} {record.RecordId}");
         var feature = IndependentMarkerFeatureExporter.Export(model.Tokenizer, model.Encoder, identity, record.Request, record.Question,
-            record.RecordId, record.Language, record.TargetIndex, cancellationToken: cancellationToken);
+            record.RecordId, record.Language, record.TargetIndex, sequenceOptions, cancellationToken);
         features.Add((record, feature));
     }
     var train = features.Where(item => item.Record.Split == "train").Select(item => item.Feature).ToArray();
@@ -336,7 +338,7 @@ static void SmokeOriginalGpu(IReadOnlyList<string> arguments, CancellationToken 
     using var state = JsonDocument.Parse("\"x\"");
     var question = new IndependentBooleanQuestion("gpu-encoder-fixture", "judge", "x", "no", "yes");
     var request = new IndependentDecisionRequest(1, model.ModelId, state.RootElement.Clone(), [question]);
-    var identity = new MarkerFeatureIdentity(model.ModelId, model.EncoderSha256, model.TokenizerSha256, new string('0', 64), model.Encoder.Config.HiddenSize);
+    var identity = FeatureSequence.Identity(model, new string('0', 64));
     MarkerFeatureExample feature;
     using (var encoder = new CudaModernBertEncoder(device, model.Encoder.Config, model.Encoder.Weights, token))
         feature = IndependentCudaFeatureExporter.Export(model.Tokenizer, encoder, identity, request, question, "synthetic-real-encoder-smoke", "en", 0, token);
@@ -381,10 +383,12 @@ static void EvaluateOriginal(string packagePath, string recordsPath, string head
     if (model.ModelId != training.ModelId || !model.EncoderSha256.Equals(training.EncoderSha256, StringComparison.OrdinalIgnoreCase) ||
         !model.TokenizerSha256.Equals(training.TokenizerSha256, StringComparison.OrdinalIgnoreCase))
         throw new InvalidDataException("Evaluation model identity does not match the training report.");
-    var identity = new MarkerFeatureIdentity(model.ModelId, model.EncoderSha256, model.TokenizerSha256,
-        dataHash, model.Encoder.Config.HiddenSize);
+    var identity = FeatureSequence.Identity(model, dataHash);
     if (training.VersionedReport is not null)
         identity = training.VersionedReport.BindIdentity(identity, cancellationToken);
+    else if (identity.SequenceEncoding != IndependentSequenceEncoding.JsonDefaultV1)
+        throw new DecisionException("training_report_identity_mismatch", "Legacy training reports require default JSON encoding.");
+    var sequenceOptions = FeatureSequence.Options(identity.SequenceEncoding);
     var head = IndependentMarkerHeadAssetStore.Load(headPath, identity, training.FeatureSha256, training.HeadSha256, cancellationToken);
     if (training.VersionedReport is { } versioned && (head.Seed != versioned.Seed || head.LearningRate != versioned.LearningRate ||
         head.CompletedSteps != versioned.CompletedSteps || head.LastLoss != versioned.LastLoss))
@@ -399,7 +403,7 @@ static void EvaluateOriginal(string packagePath, string recordsPath, string head
         try
         {
             var feature = IndependentMarkerFeatureExporter.Export(model.Tokenizer, model.Encoder, identity, record.Request,
-                record.Question, record.RecordId, record.Language, record.TargetIndex, cancellationToken: cancellationToken);
+                record.Question, record.RecordId, record.Language, record.TargetIndex, sequenceOptions, cancellationToken);
             var logits = head.Head.Score(feature.Type, feature.Features, cancellationToken.ThrowIfCancellationRequested);
             var probabilities = Softmax(logits);
             var predicted = ArgMax(probabilities);

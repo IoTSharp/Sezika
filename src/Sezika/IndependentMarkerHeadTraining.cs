@@ -9,7 +9,11 @@ public enum MarkerQuestionType { Choice = 0, Score = 1, Boolean = 2 }
 /// <summary>Identity asserted by the producer of frozen, full-sequence encoder features.</summary>
 public sealed record MarkerFeatureIdentity(
     string ModelId, string EncoderSha256, string TokenizerSha256, string DataManifestSha256,
-    int HiddenSize, string Protocol = "decision-v1", string LengthPolicy = "strict");
+    int HiddenSize, string Protocol = "decision-v1", string LengthPolicy = "strict")
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public IndependentSequenceEncoding SequenceEncoding { get; init; }
+}
 
 /// <summary>One complete question sequence; Features[i] is the frozen final hidden row at MarkerPositions[i].</summary>
 public sealed record MarkerFeatureExample(
@@ -279,7 +283,7 @@ public static class IndependentMarkerHeadTrainer
     internal static bool IsHash(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
 
     internal static bool IdentityMatches(MarkerFeatureIdentity? left, MarkerFeatureIdentity? right) =>
-        left is not null && right is not null && left.HiddenSize == right.HiddenSize &&
+        left is not null && right is not null && left.HiddenSize == right.HiddenSize && left.SequenceEncoding == right.SequenceEncoding &&
         string.Equals(left.ModelId, right.ModelId, StringComparison.Ordinal) &&
         string.Equals(left.Protocol, right.Protocol, StringComparison.Ordinal) &&
         string.Equals(left.LengthPolicy, right.LengthPolicy, StringComparison.Ordinal) &&
@@ -294,6 +298,7 @@ public static class IndependentMarkerHeadTrainer
             string.IsNullOrWhiteSpace(identity.ModelId) || identity.ModelId.Length > 128 ||
             !identity.ModelId.StartsWith("sezika/", StringComparison.Ordinal) ||
             identity.Protocol != "decision-v1" || identity.LengthPolicy != "strict" ||
+            identity.SequenceEncoding is not (IndependentSequenceEncoding.JsonDefaultV1 or IndependentSequenceEncoding.JsonUnicodeV1) ||
             !IsHash(identity.EncoderSha256) || !IsHash(identity.TokenizerSha256) ||
             !IsHash(identity.DataManifestSha256))
             throw new DecisionException(errorCode, "Independent model, protocol or source identity is invalid.");
@@ -316,6 +321,21 @@ public static class IndependentMarkerHeadTrainer
         return new UTF8Encoding(false, true).GetString(bytes);
     }
 
+    // Preserve the original feature digest, head and SGD checkpoint bytes for default encoding.
+    internal static int AssetVersion(MarkerFeatureIdentity identity) =>
+        identity.SequenceEncoding == IndependentSequenceEncoding.JsonUnicodeV1 ? 2 : 1;
+
+    internal static MarkerFeatureIdentity ReadIdentity(BinaryReader reader, int version, string errorCode)
+    {
+        if (version is not (1 or 2)) throw new DecisionException(errorCode, "Unsupported marker asset version.");
+        var identity = new MarkerFeatureIdentity(ReadText(reader), ReadText(reader), ReadText(reader), ReadText(reader),
+            reader.ReadInt32(), ReadText(reader), ReadText(reader));
+        if (version == 1) return identity;
+        if (ReadText(reader) != IndependentModelContract.JsonUnicode)
+            throw new DecisionException(errorCode, "Unsupported marker asset encoding.");
+        return identity with { SequenceEncoding = IndependentSequenceEncoding.JsonUnicodeV1 };
+    }
+
     internal static void WriteIdentity(BinaryWriter writer, MarkerFeatureIdentity identity)
     {
         WriteText(writer, identity.ModelId);
@@ -325,6 +345,8 @@ public static class IndependentMarkerHeadTrainer
         writer.Write(identity.HiddenSize);
         WriteText(writer, identity.Protocol);
         WriteText(writer, identity.LengthPolicy);
+        if (identity.SequenceEncoding == IndependentSequenceEncoding.JsonUnicodeV1)
+            WriteText(writer, IndependentModelContract.JsonUnicode);
     }
 
     internal sealed record PreparedFeatures(MarkerFeatureIdentity Identity, MarkerFeatureExample[] Examples, string Sha256);
@@ -358,7 +380,7 @@ public static class MarkerTrainingCheckpoint
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
         {
             writer.Write(Magic);
-            writer.Write(1);
+            writer.Write(IndependentMarkerHeadTrainer.AssetVersion(state.Identity));
             IndependentMarkerHeadTrainer.WriteIdentity(writer, state.Identity);
             IndependentMarkerHeadTrainer.WriteText(writer, state.FeatureSha256);
             writer.Write(state.Seed);
@@ -428,12 +450,9 @@ public static class MarkerTrainingCheckpoint
         {
             using var stream = new MemoryStream(bytes, 0, bytes.Length - 32, writable: false);
             using var reader = new BinaryReader(stream, Encoding.UTF8);
-            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic) || reader.ReadInt32() != 1)
-                throw new DecisionException("training_checkpoint_invalid", "Checkpoint magic or version is invalid.");
-            var identity = new MarkerFeatureIdentity(
-                IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader),
-                IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader),
-                reader.ReadInt32(), IndependentMarkerHeadTrainer.ReadText(reader), IndependentMarkerHeadTrainer.ReadText(reader));
+            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic))
+                throw new DecisionException("training_checkpoint_invalid", "Checkpoint magic is invalid.");
+            var identity = IndependentMarkerHeadTrainer.ReadIdentity(reader, reader.ReadInt32(), "training_checkpoint_invalid");
             var featureHash = IndependentMarkerHeadTrainer.ReadText(reader);
             if (!IndependentMarkerHeadTrainer.IdentityMatches(identity, prepared.Identity) ||
                 !featureHash.Equals(prepared.Sha256, StringComparison.OrdinalIgnoreCase))

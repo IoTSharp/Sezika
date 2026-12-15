@@ -30,14 +30,18 @@ internal sealed class CorpusSchedule : IDisposable
     private readonly RunBudget budget;
     private readonly long global;
     private readonly Dictionary<string, int[]> shardsBySource;
+    private readonly Dictionary<string, long>? trainingBySource;
+    private ProportionalOrder? proportional;
     private SourceReader[] sources = [];
     private int nextSource;
     private long completed;
     private bool current;
     private bool disposed;
 
-    internal CorpusSchedule(Corpus corpus, CorpusRunPlan plan, long completed, CorpusScheduleCursor? saved, RunBudget budget)
+    internal CorpusSchedule(Corpus corpus, CorpusRunPlan plan, long completed, CorpusScheduleCursor? saved, RunBudget budget,
+        IReadOnlyDictionary<string, long>? counts = null)
     {
+        _ = CorpusWorkflow.Algorithm(plan);
         global = checked(plan.TrainRecords * plan.Epochs);
         if (completed < 0 || completed >= global)
             throw new InvalidDataException("Schedule cursor is outside the unfinished global plan.");
@@ -54,6 +58,26 @@ internal sealed class CorpusSchedule : IDisposable
             .ToDictionary(group => group.Key, group => group.Select(item => item.index).ToArray(), StringComparer.Ordinal);
         if (shardsBySource.Count is < 1 or > 128 || shardsBySource.Keys.Any(string.IsNullOrWhiteSpace))
             throw new InvalidDataException("Explicit training source item bound 128.");
+        if (plan.Schedule == CorpusWorkflow.ProportionalSchedule)
+        {
+            if (completed != 0 && saved is null)
+                throw new InvalidDataException("Proportional resume requires a bound physical cursor.");
+            if (counts is null || counts.Count is < 1 or > 128 || plan.TrainRecords is < 1 or > 50_000_000)
+                throw new InvalidDataException("Proportional order requires complete bounded length counts.");
+            trainingBySource = new(StringComparer.Ordinal);
+            long total = 0;
+            foreach (var (source, count) in counts)
+            {
+                budget.Check();
+                if (count < 1 || count > plan.TrainRecords - total || !shardsBySource.TryGetValue(source, out var shards) ||
+                    count > shards.Sum(index => (long)corpus.Manifest.Shards[index].Records))
+                    throw new InvalidDataException("Length count does not fit the source or epoch.");
+                trainingBySource.Add(source, count);
+                total += count;
+            }
+            if (total != plan.TrainRecords)
+                throw new InvalidDataException("Proportional source counts differ from the epoch total.");
+        }
 
         this.completed = completed - completed % plan.TrainRecords;
         try
@@ -61,10 +85,10 @@ internal sealed class CorpusSchedule : IDisposable
             if (completed == this.completed)
                 return;
 
-            if (saved is { SchemaVersion: 2 })
+            if (saved is { SchemaVersion: 2 or 3 })
             {
                 StartEpoch(saved.Sources);
-                nextSource = saved.NextSource!.Value;
+                nextSource = saved.NextSource ?? 0;
                 this.completed = completed;
                 return;
             }
@@ -131,10 +155,10 @@ internal sealed class CorpusSchedule : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         if (current)
             throw new InvalidOperationException("Cannot snapshot a schedule with an uncommitted row.");
-        return new(2, CorpusWorkflow.ScheduleAlgorithm, completed, plan.TrainRecords,
+        return new(trainingBySource is null ? 2 : 3, CorpusWorkflow.Algorithm(plan), completed, plan.TrainRecords,
             plan.Epochs, completed / plan.TrainRecords, completed % plan.TrainRecords)
         {
-            NextSource = nextSource,
+            NextSource = trainingBySource is null ? nextSource : null,
             Sources = sources.Select(source => source.Snapshot()).ToArray()
         };
     }
@@ -150,16 +174,18 @@ internal sealed class CorpusSchedule : IDisposable
     {
         var checkpointSha = checkpoint.CorpusScheduleSha256;
         var schedule = cursor.Schedule;
-        if (checkpointSha is null && schedule is null)
+        if (checkpointSha is null && schedule is null && cursor.ScheduleAlgorithm == CorpusWorkflow.ScheduleAlgorithm)
             return;
-        if (checkpointSha is null || schedule is null || checkpointSha != Hash(schedule))
+        if (checkpointSha is null || schedule is null || schedule.Algorithm != cursor.ScheduleAlgorithm || checkpointSha != Hash(schedule))
             throw new InvalidDataException("Checkpoint and corpus schedule cursor binding differs.");
     }
 
     internal static void Validate(CorpusScheduleCursor cursor, long completed, CorpusRunPlan plan)
     {
         ValidateShape(cursor);
-        if (cursor.Algorithm != CorpusWorkflow.ScheduleAlgorithm || cursor.Completed != completed ||
+        if (cursor.Algorithm != CorpusWorkflow.Algorithm(plan) ||
+            (cursor.SchemaVersion == 3) != (plan.Schedule == CorpusWorkflow.ProportionalSchedule) ||
+            cursor.Completed != completed ||
             cursor.TrainingRecordsPerEpoch != plan.TrainRecords || cursor.PlannedEpochs != plan.Epochs ||
             cursor.Epoch != completed / plan.TrainRecords || cursor.WithinEpoch != completed % plan.TrainRecords)
             throw new InvalidDataException("Corpus schedule cursor does not match the immutable plan.");
@@ -167,7 +193,7 @@ internal sealed class CorpusSchedule : IDisposable
 
     private static void ValidateShape(CorpusScheduleCursor cursor)
     {
-        if (cursor.SchemaVersion is not (1 or 2) || string.IsNullOrWhiteSpace(cursor.Algorithm) ||
+        if (cursor.SchemaVersion is not (1 or 2 or 3) || string.IsNullOrWhiteSpace(cursor.Algorithm) ||
             cursor.Completed < 0 || cursor.TrainingRecordsPerEpoch < 1 || cursor.PlannedEpochs < 1 ||
             cursor.Epoch < 0 || cursor.WithinEpoch < 0 || cursor.WithinEpoch >= cursor.TrainingRecordsPerEpoch)
             throw new InvalidDataException("Corpus schedule cursor shape differs.");
@@ -179,9 +205,11 @@ internal sealed class CorpusSchedule : IDisposable
         }
 
         var positions = cursor.Sources ?? throw new InvalidDataException("Source positions missing.");
-        if (cursor.NextSource is not int next || positions.Length > 128 ||
-            (cursor.WithinEpoch == 0 ? positions.Length != 0 || next != 0 : next < 0 || next >= positions.Length))
-            throw new InvalidDataException("Round-robin cursor position differs.");
+        if (positions.Length > 128 || (cursor.WithinEpoch == 0) != (positions.Length == 0))
+            throw new InvalidDataException("Physical cursor position count differs.");
+        if (cursor.SchemaVersion == 3 ? cursor.NextSource is not null :
+            cursor.NextSource is not int next || (positions.Length == 0 ? next != 0 : next < 0 || next >= positions.Length))
+            throw new InvalidDataException("Unexpected schedule selector in cursor.");
         var accepted = 0L;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var position in positions)
@@ -212,10 +240,37 @@ internal sealed class CorpusSchedule : IDisposable
             readers.Add(new SourceReader(corpus, budget, source, shardsBySource[source], saved?[index]));
         }
         sources = readers.ToArray();
+        if (trainingBySource is not null)
+        {
+            // Fully excluded sources can still have physical train shards and no length count.
+            // Read their exclusion ledgers through EOF rather than silently dropping the source.
+            var totals = order.Select(source => trainingBySource.GetValueOrDefault(source)).ToArray();
+            var seen = saved?.Select(position => position.Accepted).ToArray() ?? new long[order.Length];
+            proportional = new ProportionalOrder(totals, seen, budget);
+            for (var index = 0; index < order.Length; index++)
+            {
+                budget.Check();
+                if (seen[index] == totals[index] && sources[index].TryRead(out _))
+                    throw new InvalidDataException("Unexpected training row after the admitted source count.");
+            }
+        }
     }
 
     private bool ReadNext(out (TrainingRow Row, string Source) item)
     {
+        if (proportional is not null)
+        {
+            if (!proportional.TryTake(out var index, out var last))
+            {
+                item = default;
+                return false;
+            }
+            var reader = sources[index];
+            // Check the trailing excluded rows and EOF before returning each source's last update.
+            if (!reader.TryRead(out item) || (last && reader.TryRead(out _)))
+                throw new InvalidDataException("Source EOF differs from the pinned proportional count.");
+            return true;
+        }
         for (var checkedSources = 0; checkedSources < sources.Length; checkedSources++)
         {
             budget.Check();
@@ -233,6 +288,7 @@ internal sealed class CorpusSchedule : IDisposable
         foreach (var source in sources)
             source.Dispose();
         sources = [];
+        proportional = null;
         nextSource = 0;
     }
 
@@ -321,8 +377,161 @@ internal sealed class CorpusSchedule : IDisposable
     }
 }
 
+// Merge each source's evenly spaced record midpoints. Equal priorities retain the
+// epoch's seeded source order. No floating point, oversampling or state per record.
+internal sealed class ProportionalOrder
+{
+    private readonly long[] totals;
+    private readonly long[] accepted;
+    private readonly RunBudget budget;
+
+    internal ProportionalOrder(long[] totals, long[] accepted, RunBudget budget)
+    {
+        if (totals.Length is < 1 or > 128 || accepted.Length != totals.Length)
+            throw new InvalidDataException("Proportional selector source count differs.");
+        this.totals = totals;
+        this.accepted = accepted;
+        this.budget = budget;
+        int last = -1, next = -1;
+        for (var i = 0; i < totals.Length; i++)
+        {
+            budget.Check();
+            if (totals[i] is < 0 or > 50_000_000 || accepted[i] < 0 || accepted[i] > totals[i])
+                throw new InvalidDataException("Proportional cursor exceeds its source total.");
+            if (accepted[i] > 0 && (last < 0 || Earlier(last, accepted[last] - 1, i, accepted[i] - 1)))
+                last = i;
+            if (accepted[i] < totals[i] && (next < 0 || Earlier(i, accepted[i], next, accepted[next])))
+                next = i;
+        }
+        // A valid prefix ends before every unread midpoint, including seeded ties.
+        if (last >= 0 && next >= 0 && Earlier(next, accepted[next], last, accepted[last] - 1))
+            throw new InvalidDataException("Cursor is not a prefix of the proportional order.");
+    }
+
+    private bool Earlier(int left, long a, int right, long b)
+    {
+        var x = checked((2 * a + 1) * totals[right]);
+        var y = checked((2 * b + 1) * totals[left]);
+        return x < y || (x == y && left < right);
+    }
+
+    internal bool TryTake(out int index, out bool last)
+    {
+        budget.Check();
+        index = -1;
+        for (var i = 0; i < totals.Length; i++)
+            if (accepted[i] < totals[i] && (index < 0 || Earlier(i, accepted[i], index, accepted[index])))
+                index = i;
+        last = index >= 0 && ++accepted[index] == totals[index];
+        return index >= 0;
+    }
+}
+
 internal static partial class CorpusWorkflow
 {
+    private static int ProportionalChecks(Corpus corpus, CorpusRunPlan baseline, RunBudget budget)
+    {
+        var checks = 0;
+        void Reject(Action action)
+        {
+            budget.Check();
+            try { action(); }
+            catch (InvalidDataException) { checks++; return; }
+            throw new InvalidDataException("A malformed proportional plan or cursor was accepted.");
+        }
+
+        var plan = baseline with { SchemaVersion = 2, Schedule = ProportionalSchedule };
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal) { ["a"] = 3, ["b"] = 1, ["c"] = 2 };
+        string Order(CorpusRunPlan p) => Identity(p, Data.Hash("fixture"), corpus, new('4', 64), new('5', 64)).OrderSha256;
+        if (Order(plan) == Order(baseline) || Order(plan) == Order(plan with { LengthReportSha256 = new('6', 64) }))
+            throw new InvalidDataException("Schedule or count identity missing from proportional order.");
+        checks++;
+        Reject(() => Algorithm(baseline with { Schedule = ProportionalSchedule }));
+        Reject(() => Algorithm(plan with { Schedule = null }));
+        Reject(() => Algorithm(plan with { Schedule = "unknown" }));
+        Reject(() => { using var s = new CorpusSchedule(corpus, plan, 0, null, budget); });
+        Reject(() => { using var s = new CorpusSchedule(corpus, plan, 1, null, budget, counts); });
+        Reject(() => { using var s = new CorpusSchedule(corpus, plan, 0, null, budget, new Dictionary<string,long>(counts) { ["a"] = 2 }); });
+        Reject(() => { using var s = new CorpusSchedule(corpus, plan, 0, null, budget, new Dictionary<string,long>(counts) { ["b"] = 0, ["x"] = 1 }); });
+        Reject(() => new ProportionalOrder([3, 1], [0, 1], budget));
+        Reject(() => new ProportionalOrder([1, 1], [0, 1], budget));
+        Reject(() => new ProportionalOrder([1, 2], [2, 0], budget));
+
+        // One example out of 1,001 belongs in the middle, not at the start.
+        var skew = new ProportionalOrder([1000, 1, 0], [0, 0, 0], budget);
+        for (var step = 0; step < 1001; step++)
+        {
+            if (!skew.TryTake(out var source, out var last) || source != (step == 500 ? 1 : 0) ||
+                last != (step is 500 or 1000))
+                throw new InvalidDataException("Proportional midpoint or exhaustion differs.");
+        }
+        if (skew.TryTake(out _, out _)) throw new InvalidDataException("Proportional source was oversampled.");
+        checks++;
+
+        // 'a' has a trailing excluded row. Both altered totals sum to six and fit
+        // the physical shards but one source must still fail its admitted EOF.
+        Reject(() =>
+        {
+            using var s = new CorpusSchedule(corpus, plan, 0, null, budget,
+                new Dictionary<string,long>(counts) { ["a"] = 4, ["c"] = 1 });
+            for (var i = 0; i < 6 && s.TryRead(out _); i++) s.CompleteEpoch();
+        });
+        Reject(() =>
+        {
+            using var s = new CorpusSchedule(corpus, plan, 0, null, budget,
+                new Dictionary<string,long> { ["a"] = 4, ["c"] = 2 });
+            s.TryRead(out _);
+        });
+
+        var snapshots = new CorpusScheduleCursor[12];
+        var expected = new string[12];
+        using (var s = new CorpusSchedule(corpus, plan, 0, null, budget, counts))
+        {
+            for (var i = 0; i < snapshots.Length; i++)
+            {
+                budget.Check();
+                var saved = s.Snapshot();
+                var raw = JsonSerializer.SerializeToUtf8Bytes(saved, CorpusWorkflowJson.Default.CorpusScheduleCursor);
+                snapshots[i] = JsonSerializer.Deserialize(raw, CorpusWorkflowJson.Default.CorpusScheduleCursor)!;
+                if (saved.SchemaVersion != 3 || saved.NextSource is not null ||
+                    CorpusSchedule.Hash(snapshots[i]) != CorpusSchedule.Hash(saved) || !s.TryRead(out var row))
+                    throw new InvalidDataException("Proportional roundtrip or record count differs.");
+                expected[i] = row.Row.RecordId;
+                s.CompleteEpoch();
+            }
+            if (s.TryRead(out _) || s.Snapshot() is not { Epoch: 2, Sources.Length: 0, WithinEpoch: 0 })
+                throw new InvalidDataException("Proportional schedule did not terminate at EOF.");
+        }
+        for (var e = 0; e < 2; e++)
+        {
+            budget.Check();
+            var rows = expected.AsSpan(e * 6, 6);
+            if (rows[0] != "a1" || rows[1] != "c1" || rows[4] != "c2" || rows[5] != "a3" ||
+                !((rows[2] == "a2" && rows[3] == "b1") || (rows[2] == "b1" && rows[3] == "a2")))
+                throw new InvalidDataException("Per-source order, exclusion or midpoint coverage differs.");
+            checks++;
+        }
+        for (var i = 0; i < expected.Length; i++)
+        {
+            budget.Check();
+            using var s = new CorpusSchedule(corpus, plan, i, snapshots[i], budget, counts);
+            for (var j = i; j < expected.Length; j++)
+            {
+                if (!s.TryRead(out var item) || item.Row.RecordId != expected[j])
+                    throw new InvalidDataException("Proportional order changed over a checkpoint boundary.");
+                s.CompleteEpoch();
+            }
+            checks++;
+        }
+        Reject(() => CorpusSchedule.Validate(snapshots[1], 1, baseline));
+        Reject(() => CorpusSchedule.Validate(snapshots[1] with { Algorithm = ScheduleAlgorithm }, 1, plan));
+        Reject(() => CorpusSchedule.Validate(snapshots[1] with { SchemaVersion = 2, NextSource = 0 }, 1, plan));
+        Reject(() => CorpusSchedule.Validate(snapshots[1] with { SchemaVersion = 1, Sources = null }, 1, plan));
+        Reject(() => CorpusSchedule.Validate(snapshots[1] with { NextSource = 0 }, 1, plan));
+        Console.WriteLine($"proportional schedule checks={checks},fixture only");
+        return checks;
+    }
+
     private static int OptimizationScheduleChecks(Corpus corpus, CorpusRunPlan plan, string[] expected, RunBudget budget)
     {
         var checks = 0;

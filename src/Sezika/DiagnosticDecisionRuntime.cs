@@ -87,6 +87,7 @@ public sealed class DiagnosticDecisionV1Runtime : IDisposable
     public string ModelId => _session.ModelId;
     public string EncoderSha256 => _session.EncoderSha256;
     public string TokenizerSha256 => _session.TokenizerSha256;
+    public IndependentSequenceEncoding SequenceEncoding => _session.SequenceEncoding;
     public string Backend => _session.Backend;
     public bool IsDisposed => _session.IsDisposed;
     public DiagnosticHeadIdentity Identity => _asset.Identity;

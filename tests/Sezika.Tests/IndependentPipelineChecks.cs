@@ -31,6 +31,7 @@ internal static class IndependentPipelineChecks
                 new IndependentBooleanQuestion("boolean", "judge", "x", "no", "yes")
             ]);
             var model = Package(path, token);
+            CheckUnicode(path, model.Tokenizer, check, expectCode, token);
             var head = Head();
             var pipeline = new RecordingPipeline(model.Encoder, head);
             using (var runtime = new IndependentDecisionV1Runtime(model, head, new IndependentDecisionRuntimeOptions(), pipeline))
@@ -112,6 +113,7 @@ internal static class IndependentPipelineChecks
     private sealed class RecordingPipeline(ModernBertEncoder encoder, IndependentMarkerHeadAsset head) : IIndependentDecisionPipeline
     {
         private readonly IndependentCpuDecisionPipeline _inner = new(encoder, head);
+        public int[] LastTokenIds { get; private set; } = [];
         public MarkerFeatureIdentity? IdentityOverride { get; init; }
         public double[]? Override { get; set; }
         public bool ThrowOnDispose { get; init; }
@@ -126,6 +128,7 @@ internal static class IndependentPipelineChecks
         public double[] Score(ReadOnlySpan<int> ids, MarkerQuestionType type, ReadOnlySpan<int> markers, CancellationToken cancellationToken = default)
         {
             Types.Add(type);
+            LastTokenIds = ids.ToArray();
             BeforeScore?.Invoke();
             return Override ?? _inner.Score(ids, type, markers, cancellationToken);
         }
@@ -136,11 +139,60 @@ internal static class IndependentPipelineChecks
         }
     }
 
+    private static void CheckUnicode(string path, TokenizerJson tokenizer, Action<bool, string> check,
+        Action<Action, string, string> expectCode, CancellationToken token)
+    {
+        using var state = JsonDocument.Parse("\"\\u4E2D文\\n\\\"<mask>ñ\"");
+        var question = new IndependentChoiceQuestion("test", "选择", [new("a", "邮件"), new("b", "电台")]);
+        var request = new IndependentDecisionRequest(1, "sezika/pipeline-fixture", state.RootElement, [question]);
+        var legacy = IndependentDecisionV1SequenceBuilder.Build(tokenizer, request, question, cancellationToken: token);
+        var unicode = IndependentDecisionV1SequenceBuilder.Build(tokenizer, request, question,
+            new() { PreserveUnicode = true }, token);
+        check(legacy.SerializedState.Contains(@"\u4E2D\u6587", StringComparison.Ordinal)
+            && legacy.SerializedQuestion.Contains(@"\u9009\u62E9", StringComparison.Ordinal),
+            "default independent encoding retains escaped state and instruction");
+        using var restored = JsonDocument.Parse(unicode.SerializedState);
+        check(restored.RootElement.GetString() == state.RootElement.GetString()
+            && unicode.SerializedState.Contains("中文", StringComparison.Ordinal)
+            && unicode.SerializedState.Contains(@"\u003Cmask\u003E", StringComparison.Ordinal)
+            && unicode.SerializedQuestion.Contains("选择", StringComparison.Ordinal),
+            "Unicode mode preserves text and JSON escaping for quotes, line breaks and marker-like text");
+        var first = tokenizer.Encode("""{"id":"a","text":"邮件"}""", 1024, false, token);
+        check(unicode.TokenIds[(unicode.MarkerPositions[0] + 1)..unicode.MarkerPositions[1]].SequenceEqual(first)
+            && unicode.CandidateIds.SequenceEqual(legacy.CandidateIds)
+            && unicode.TokenIds.Length < legacy.TokenIds.Length,
+            "Unicode candidate text reaches BPE without changing candidate IDs");
+
+        var head = Head();
+        var unicodeHead = head with { Identity = head.Identity with { SequenceEncoding = IndependentSequenceEncoding.JsonUnicodeV1 } };
+        var model = Package(path, token, IndependentSequenceEncoding.JsonUnicodeV1);
+        var pipeline = new RecordingPipeline(model.Encoder, unicodeHead);
+        using (var runtime = new IndependentDecisionV1Runtime(model, unicodeHead, null, pipeline))
+        {
+            _ = runtime.Evaluate(request, token);
+            check(runtime.SequenceEncoding == IndependentSequenceEncoding.JsonUnicodeV1 &&
+                pipeline.LastTokenIds.SequenceEqual(unicode.TokenIds), "Unicode model passes matching sequence to scoring");
+        }
+        var oldModel = Package(path, token);
+        var oldPipeline = new RecordingPipeline(oldModel.Encoder, head);
+        using (var runtime = new IndependentDecisionV1Runtime(oldModel, head, null, oldPipeline))
+        {
+            _ = runtime.Evaluate(request, token);
+            check(runtime.SequenceEncoding == IndependentSequenceEncoding.JsonDefaultV1 &&
+                oldPipeline.LastTokenIds.SequenceEqual(legacy.TokenIds), "legacy model preserves escaped inference tokens");
+        }
+        expectCode(() => new IndependentDecisionV1Runtime(Package(path, token, IndependentSequenceEncoding.JsonUnicodeV1), head),
+            "independent_runtime_identity_mismatch", "Unicode model cannot use legacy head");
+        expectCode(() => new IndependentDecisionV1Runtime(Package(path, token), unicodeHead),
+            "independent_runtime_identity_mismatch", "legacy model cannot use Unicode head");
+    }
+
     private static IndependentMarkerHeadAsset Head() => new(new MarkerFeatureIdentity("sezika/pipeline-fixture", new string('A', 64),
         new string('B', 64), new string('D', 64), 2), new string('E', 64), 7, 0.1f, 1, 0.5,
         new LinearMarkerHead(2, [0.1f, -0.1f, -0.2f, 0.3f, 0.4f, -0.5f]), new string('C', 64));
 
-    private static IndependentEncoderModelPackage Package(string tokenizerPath, CancellationToken token)
+    private static IndependentEncoderModelPackage Package(string tokenizerPath, CancellationToken token,
+        IndependentSequenceEncoding encoding = IndependentSequenceEncoding.JsonDefaultV1)
     {
         var config = new ModernBertConfig { VocabularySize = 2000, HiddenSize = 2, IntermediateSize = 2, LayerCount = 1,
             HeadCount = 1, MaxTokens = 1024, GlobalAttentionEvery = 1, LocalAttention = 2, GlobalRopeTheta = 16000, LocalRopeTheta = 16000 };
@@ -148,7 +200,7 @@ internal static class IndependentPipelineChecks
         embeddings[8] = 0.5f; embeddings[9] = -0.5f;
         return new IndependentEncoderModelPackage { ModelId = "sezika/pipeline-fixture", SourceModelId = "synthetic/pipeline-contract",
             Revision = "fixture-v1", License = "Apache-2.0", EncoderSha256 = new string('A', 64), TokenizerSha256 = new string('B', 64),
-            Tokenizer = new TokenizerJson(tokenizerPath, token), EstimatedResidentBytes = 0,
+            Tokenizer = new TokenizerJson(tokenizerPath, token), EstimatedResidentBytes = 0, SequenceEncoding = encoding,
             Encoder = new ModernBertEncoder(config, new ModernBertWeights { TokenEmbeddings = embeddings, EmbeddingNorm = [1f, 1f], FinalNorm = [1f, 1f],
                 Layers = [new ModernBertLayerWeights { AttentionNorm = null, Qkv = new float[12], AttentionOutput = new float[4], MlpNorm = [1f, 1f],
                     MlpUp = new float[8], MlpDown = new float[4] }] }, new EncoderExecutionOptions { Kernel = EncoderKernelMode.Scalar, Deadline = TimeSpan.FromSeconds(3) }, token) };
