@@ -12,6 +12,8 @@ internal sealed record CorpusRunPlan(
 {
     // Schema 2 is mandatory for new orders. Existing schema 1 runners must reject these plans.
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? Schedule {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? TrainerSha256 {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? SequenceEncoding {get;init;}
 }
 internal sealed record CorpusLengthFailure(string RecordId,string Source,string Split,string Failure);
 internal sealed record CorpusLengthReceipt(
@@ -48,7 +50,9 @@ internal sealed record CorpusStageReceipt(
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? StopReason {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public int CheckpointEvery {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public Dictionary<string,SourceTiming>? StageBySource {get;init;}
 }
+internal sealed record SourceTiming(int Rows,long Tokens,double ComputeSeconds,float RateScale);
 internal sealed record CorpusPackageReceipt(
     int SchemaVersion,string RunId,string Method,string SourceCommit,string DatasetCommit,string ModelCommit,
     InputIdentity Inputs,Sezika.ModernBertConfig Config,long CompletedUpdates,string WeightsSha256,string TokenizerSha256,

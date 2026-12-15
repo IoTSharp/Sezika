@@ -176,7 +176,7 @@ internal static partial class CorpusWorkflow
                 FullEncoderPrediction Predict(TrainingRow row, bool rotate)
                 {
                     budget.Check();
-                    var input = Workflow.Sequence(tokenizer, row, plan.MaximumTokens, rotate, budget);
+                    var input = Workflow.Sequence(tokenizer, row, plan.MaximumTokens, rotate, budget, plan.SchemaVersion is 3 or 4);
                     return trainer.Evaluate(input.Sequence.TokenIds, input.Sequence.MarkerPositions, row.Type, input.Target, budget.Token);
                 }
                 foreach (var item in sample)

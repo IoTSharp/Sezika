@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Sezika/Sezika.csproj" />
+    <ProjectReference Include="../../src/Sezika.Cuda/Sezika.Cuda.csproj" />
+    <!-- Compile the exact sampling, metric, checkpoint and CUDA admission paths.
+         No training CLI or runtime assembly loader is included. -->
+    <Compile Include="../Sezika.RepositoryTrainer/*.cs"
+             Exclude="../Sezika.RepositoryTrainer/Program.cs;../Sezika.RepositoryTrainer/UnicodeAuditAccess.cs"
+             Link="Trainer/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

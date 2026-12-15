@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 2026-12-15 17 源 v4 增加 Boolean 加权、Choice 按 ID 换序、完整 Unicode 扫描、跨划分状态排除、独立断点验证、跨阶段轮换和健康探测。福海已完成第 4,096 步实训、独立开发评测和自动接续。[运行证据](docs/evidence/general17-v4-2026-12-15.md)
+
+- 2026-12-15 新增 17 源 v3 首轮交错、分源学习率与计时、Unicode 输入预检及新进程恢复。福海完成全量计划首段 256 步和两个断点的独立开发评测。[首段与预算](docs/evidence/general17-launch-2026-12-15.md)
+
 - 2026-12-15 完成福海 RTX 4090 上两组 384 步候选遮挡训练。R7/R8 使用不同种子，补充日语和德语开发集并完成三语、跨业务和候选换序读回。新增独立模型清单的 sequence encoding 身份传递和 CPU/GPU 特征导出校验。详见 [R7/R8 证据](docs/evidence/hybrid-multilingual-2026-12-15.md)。
 
 - 2026-12-15 修正 Unicode 状态在分词前被 JSON ASCII 转义的问题，新增显式 PreserveUnicode 序列合同、开放集指标和语言迁移只读验证。正大与福海各完成一组 384 步 Unicode GPU 训练，结果与限制见 [双 GPU 证据](docs/evidence/unicode-open-set-2026-12-15.md)。

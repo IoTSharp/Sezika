@@ -149,11 +149,18 @@ public sealed class CudaFullEncoderTrainer : IDisposable
         if(first is not null)ExceptionDispatchInfo.Capture(first).Throw();
     }
     public FullEncoderGradientResult Backward(int[] ids,int[] markers,MarkerQuestionType type,float[] target,int maximumSeconds=300,CancellationToken cancellationToken=default)
+        => BackwardWeighted(ids,markers,type,target,1f,maximumSeconds,cancellationToken);
+
+    /// <summary>Applies one positive loss weight to a normalized example. Both encoder and
+    /// head gradients, and the reported loss, carry the same factor before AdamW.</summary>
+    public FullEncoderGradientResult BackwardWeighted(int[] ids,int[] markers,MarkerQuestionType type,float[] target,
+        float lossWeight,int maximumSeconds=300,CancellationToken cancellationToken=default)
     {
         ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned||_pendingBatch)throw new InvalidOperationException("Trainer busy, poisoned or awaiting a batch update.");
+        if(!float.IsFinite(lossWeight)||lossWeight<=0||lossWeight>1)throw new ArgumentOutOfRangeException(nameof(lossWeight));
         if(maximumSeconds is <1 or >600)throw new ArgumentOutOfRangeException(nameof(maximumSeconds));
         ValidateExample(ids,markers,type,target);
-        return ComputeGradient([new(ids,markers,type,target)],maximumSeconds,cancellationToken,null,isBatch:false);
+        return ComputeGradient([new(ids,markers,type,target)],maximumSeconds,cancellationToken,null,isBatch:false,lossWeight:lossWeight);
     }
 
     /// <summary>Accumulates the mean gradient of 1–64 complete examples without padding.
@@ -177,7 +184,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     }
 
     private FullEncoderGradientResult ComputeGradient(FullEncoderExample[] examples,int maximumSeconds,
-        CancellationToken cancellationToken,Action<int,int>? progress,bool isBatch)
+        CancellationToken cancellationToken,Action<int,int>? progress,bool isBatch,float lossWeight=1f)
     {
         _busy=true;_hasGradient=false;var watch=Stopwatch.StartNew();using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);lifetime.CancelAfter(TimeSpan.FromSeconds(maximumSeconds));var token=lifetime.Token;
         try
@@ -192,7 +199,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
                 Check(token,watch,maximumSeconds);
                 var example=examples[index]??throw new ArgumentException("Missing batch example.",nameof(examples));
                 if(isBatch)ValidateExample(example.Ids,example.Markers,example.Type,example.Target);
-                loss+=Accumulate(example,examples.Length,token,watch,maximumSeconds);
+                loss+=Accumulate(example,lossWeight/examples.Length,token,watch,maximumSeconds);
                 tokens+=example.Ids.Length;
                 candidates+=example.Markers.Length;
                 progress?.Invoke(index+1,examples.Length);
@@ -200,13 +207,13 @@ public sealed class CudaFullEncoderTrainer : IDisposable
             Check(token,watch,maximumSeconds);
             _hasGradient=true;
             _pendingBatch=isBatch;
-            return new(loss/examples.Length,tokens,candidates,_updates,CudaEncoderBackwardKernels.SourceSha256,CudaEncoderBackwardKernels.ManifestSha256);
+            return new(lossWeight*loss/examples.Length,tokens,candidates,_updates,CudaEncoderBackwardKernels.SourceSha256,CudaEncoderBackwardKernels.ManifestSha256);
         }
         catch{_poisoned=true;throw;}
         finally{_busy=false;}
     }
 
-    private double Accumulate(FullEncoderExample example,int count,CancellationToken token,Stopwatch watch,int maximumSeconds)
+    private double Accumulate(FullEncoderExample example,float gradientScale,CancellationToken token,Stopwatch watch,int maximumSeconds)
     {
             var (ids,markers,type,target)=example;
             var f=Workspace(ids.Length);_device.CopyToDevice(f.Ids,ids);_device.CopyToDevice(f.Markers,markers);_device.CopyToDevice(f.Target,target);
@@ -217,11 +224,11 @@ public sealed class CudaFullEncoderTrainer : IDisposable
             _backward.Run(EncoderBackwardKernel.MarkerLoss,1,[K.View(f.Final),K.View(f.Markers),K.View(_head.Weight),K.View(f.Target),K.View(f.Delta),K.View(f.Loss),K.Int(markers.Length),K.Int(Config.HiddenSize),K.Int((int)type)]);
             var loss=new float[1];_device.CopyFromDevice(loss,f.Loss);if(!float.IsFinite(loss[0])||loss[0]<-1e-5f)throw new ArithmeticException("Invalid GPU soft-label loss.");
             var delta=f.Delta;
-            if(count>1)
+            if(gradientScale!=1f)
             {
                 // Scale dLoss/dLogits before BOTH gradient branches. Reuse the now-dead
                 // loss/target buffers for the scalar and the [candidates,1] GPU result.
-                ReadOnlySpan<float> scale=[1f/count];
+                ReadOnlySpan<float> scale=[gradientScale];
                 _device.CopyToDevice(f.Loss,scale);
                 _forward.Linear(f.Delta,f.Loss,f.Target,markers.Length,1,1);
                 delta=f.Target;
