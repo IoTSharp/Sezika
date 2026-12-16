@@ -6,10 +6,21 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Sezika/Sezika.csproj" />
     <ProjectReference Include="../../src/Sezika.Cuda/Sezika.Cuda.csproj" />
+    <ProjectReference Include="../Sezika.Tooling/Sezika.Tooling.csproj" />
+    <Compile Include="../Sezika.BiasInputs/BiasRows.cs" Link="BiasRows.cs" />
     <!-- Compile the exact sampling, metric, checkpoint and CUDA admission paths.
          No training CLI or runtime assembly loader is included. -->
     <Compile Include="../Sezika.RepositoryTrainer/*.cs"
              Exclude="../Sezika.RepositoryTrainer/Program.cs;../Sezika.RepositoryTrainer/UnicodeAuditAccess.cs"
              Link="Trainer/%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- We use the process executor as a library. Only the trainer's entry point
+       owns a runtime configuration in the frozen single-file executable. -->
+  <Target Name="ExcludeToolingHostConfiguration" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.RelativePath)' == 'Sezika.Tooling.runtimeconfig.json'" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -158,6 +158,14 @@ internal sealed class CudaKernels : IDisposable
         private KernelArg(int integer) { _view = default; _integer = integer; _float = 0; _kind = 1; }
         private KernelArg(float value) { _view = default; _integer = 0; _float = value; _kind = 2; }
         internal static KernelArg View(CudaDeviceBuffer? buffer) => new(buffer is null ? default : new CudaArrayView(buffer.DevicePointer, checked((long)(buffer.ByteLength / (nuint)sizeof(float)))));
+        // Non-owning view. The source allocation stays alive through kernel completion.
+        internal static KernelArg FloatSlice(CudaDeviceBuffer buffer, int offset, int count)
+        {
+            if (offset < 0 || count <= 0 ||
+                ((ulong)offset + (ulong)count) * sizeof(float) > (ulong)buffer.ByteLength)
+                throw new ArgumentOutOfRangeException(nameof(count));
+            return new(new CudaArrayView(checked(buffer.DevicePointer + (ulong)offset * sizeof(float)), count));
+        }
         internal static KernelArg Int(int value) => new(value);
         internal static KernelArg Float(float value) => new(value);
         internal unsafe void Write(byte* destination)

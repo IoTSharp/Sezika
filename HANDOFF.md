@@ -1,3 +1,25 @@
+# 2026-12-16 SNLI 一致性分支已完成并退出
+
+见[训练及独立重放](docs/evidence/bias-v5-consistency-2026-12-16.md)。本机证据根为 `.artifacts/v5-consistency-20261216-01a27ce5`，先读 `paired.json`、`control.json`、`treatment.json`。新增权重、双矩和游标在 `C:\Users\mysti\.codex\artifacts\sezika-v5-consistency-20261216-01a27ce5\train-data`，已到第 2,217 步。原单次换序和上轮纯六排列交叉熵分支均保留，不能混用游标或 profile。训练用 train1-out，独立审计和重放用 replaybuild-out。
+
+128 道开发题的六次全对提升 21 道，六次同错增加 25 道。新增家族的总体命中改善，原题总体命中持平。下一项见 ROADMAP，优先区分一致且正确与一致但错误。未替换默认训练配方、推理阈值或生产权重。
+
+# 2026-12-16 SNLI 六排列分支已完成并退出
+
+见[末段训练和同题复核](docs/evidence/bias-v5-position-2026-12-16.md)。在 `.artifacts/v5-order-20261216-01a27ce5` 先读 `paired.json`、`parent-data/result.json` 和 `inputs.log`。原第 1,536 步分支只改变末段 SNLI 排列。新第 2,217 步的五文件目录为 `C:\Users\mysti\.codex\artifacts\sezika-v5-order-20261216-01a27ce5\all6-data`。原轨迹未改，两个终点均不继续按原计划累加。冻结训练器在 train1-out，后加的独立审计器在 auditbuild-out，重放采用新输出目录。下一项见 ROADMAP。未改变生产配置和推理阈值。
+
+# 2026-12-16 六源 v5 已完成一轮并退出
+
+见[完整训练与独立复核](docs/evidence/bias-v5-epoch-2026-12-16.md)。最新私有证据根为 `.artifacts/v5-20261216-01a27ce5`。先读根下的 `epoch.json` 和 `epoch-sources.json`，覆盖六个成功断点。第一次末段因 Windows Job 快照超时退出，`finish.result.json` 保留失败回执。有效末段使用 `s2217retry.result.json` 和 `finish2-data/verified2217.json`。本轮三个新模型目录在 `C:\Users\mysti\.codex\artifacts\sezika-v5-20261216-01a27ce5`。训练已至全局终点，不能重复续训。未接入生产，未更换福海 v4。
+
+第 2,217 步 BoolQ AUC 0.7624，负例召回仅 32.79%。SNLI 全排列均选第三位。第 1,536 步换序更稳定但 SNLI 只命中 22/64。先读 `snli-orders1536.json`、`snli-orders2217.json`、`study-data/result.json` 和 `speed-data/result.json`，按 ROADMAP 继续。原训练器、study2 实验二进制与 auditbuild 复核工具各自独立。以下为前轮历史快照。
+
+# 2026-12-16 六源 v5 已完成三段，福海 v4 继续运行
+
+见[训练与同题比较](docs/evidence/bias-v5-2026-12-16.md)。北京时间 02:11 福海 v4 单元仍在，日志第 230,710 步，独立验证到 200,704 步。v5 是独立的本机 RTX 4070 Laptop GPU 实验，未停 v4。v5 完成 0 → 16 → 64 → 128，各点已独立读回，未配置无人值守接续。第 128 步正例预测率 94.96%，负例只命中 23/369，正反探针 0/6。训练参照偏移仅用于诊断。
+
+私有根为 `.artifacts/v5-20261216-01a27a93`。继续同一轨迹用该目录 `pilot4-out/Sezika.CleanDevelopment.exe`、`p4-data/result.json`、`s128-data` 和准确摘要，另建输出目录。比较器和偏移诊断在训练器冻结后增加，重编译会改变训练身份。第 16、64 步的完整五文件目录在 `C:\Users\mysti\.codex\artifacts\sezika-v5-20261216-01a27a93`，原目录仅保留小回执。不要改动旧文件、原始开发预测、模型准入或 v4 单元。
+
 # 2026-12-15 福海 17 源 v4 全量训练正在运行
 
 运行根与临时服务单元见本机 .artifacts/general-run-20261215-01a27910/full-go.request.txt。先读单元、full.log 和 full/verified.tsv，避免重复启动。4,096 步四文件独立核验通过，新进程已接续到第 4,500 步以上。旧训练看板仍属于 v1。控制器每阶段独立评测，STOP 请求保存后退出，CANCEL 硬取消。业务保留，单卡并发 1，不租机。恢复身份、最新证据与用途边界见[运行记录](docs/evidence/general17-v4-2026-12-15.md)。

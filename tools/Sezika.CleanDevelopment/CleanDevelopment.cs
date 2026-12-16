@@ -22,8 +22,15 @@ internal sealed record CleanReport(string Status, string RunId, InputIdentity In
     int ExcludedStates, long OverlapRowsRemoved, long EligibleDevelopmentRecords, int ValidationPerSource,
     int OriginalForwards, int RotatedForwards, int AdaptationUpdates, string MomentsSha256);
 
+internal sealed record BooleanReport(string Status, string RunId, InputIdentity Inputs, long Updates,
+    string CursorSha256, string CheckpointSha256, string WeightsSha256, string MomentsSha256, string GpuUuid,
+    int ProcessId, DateTime ProcessStartUtc, string TrainerSha256, string EvaluatorSha256,
+    string UnicodeAuditSha256, string StateOverlapFileSha256, int BoolQBeforeFiltering, int BoolQOverlapRows,
+    BooleanDiagnostics BoolQ, int OriginalForwards, int AdaptationUpdates, bool QualityAccepted, bool Calibrated);
+
 [JsonSerializable(typeof(UnicodeReport))]
 [JsonSerializable(typeof(CleanReport))]
+[JsonSerializable(typeof(BooleanReport))]
 internal partial class CleanJson : JsonSerializerContext;
 
 internal static partial class CorpusWorkflow
@@ -75,7 +82,8 @@ internal static partial class CorpusWorkflow
     }
 
     internal static void CleanDevelopment(string planPath, string planSha, string trainer, string root,
-        string cursorSha, string auditPath, string auditSha, string output, RunBudget budget)
+        string cursorSha, string auditPath, string auditSha, string output, RunBudget budget,
+        bool booleanOnly = false, string? gpu = null)
     {
         var destination = Path.GetFullPath(output);
         _ = Data.Within(Path.GetDirectoryName(destination)!, Path.GetFileName(destination));
@@ -128,20 +136,33 @@ internal static partial class CorpusWorkflow
         if (Data.FileHash(tokenizerPath, budget) != inputs.TokenizerSha256) throw new InvalidDataException("Tokenizer differs.");
         var tokenizer = new TokenizerJson(tokenizerPath, budget.Token);
         long removed = report.NormalizedState.AffectedDevelopmentRows, remaining = lengths.Development - removed;
-        var sample = SampleDevelopment(Eligible(corpus.Rows(budget, splitFilter: "development"), keys,
-            lengths.Development, removed, budget), remaining, PerSource, budget);
-        if (sample.Length != 17 * PerSource ||
-            lengths.TrainingBySource.Keys.Any(source => sample.Count(item => item.Source == source) != PerSource) ||
-            sample.Any(item => keys.Contains(StateKey(item.Row.State)) || policy.Failure(item.Row) is not null))
-            throw new InvalidDataException("Expected 32 non-overlapping rows from each of the 17 sources.");
-        string fingerprint = Data.Hash(corpus.ManifestSha256 + "\n" + string.Join("\n", sample.Select(item => item.Priority)));
-        Console.WriteLine($"clean development rows={sample.Length}, removed={removed}, eligible={remaining}, SHA256={fingerprint}");
+        Probe[] sample = [];
+        TrainingRow[] boolQ = [];
+        BooleanDiagnostics? diagnosis = null;
+        string fingerprint = "";
+        if (booleanOnly)
+        {
+            boolQ = LoadBoolQ(corpus, keys, budget);
+            if (boolQ.Any(row => policy.Failure(row) is not null))
+                throw new InvalidDataException("BoolQ development policy differs.");
+        }
+        else
+        {
+            sample = SampleDevelopment(Eligible(corpus.Rows(budget, splitFilter: "development"), keys,
+                lengths.Development, removed, budget), remaining, PerSource, budget);
+            if (sample.Length != 17 * PerSource ||
+                lengths.TrainingBySource.Keys.Any(source => sample.Count(item => item.Source == source) != PerSource) ||
+                sample.Any(item => keys.Contains(StateKey(item.Row.State)) || policy.Failure(item.Row) is not null))
+                throw new InvalidDataException("Expected 32 non-overlapping rows from each of the 17 sources.");
+            fingerprint = Data.Hash(corpus.ManifestSha256 + "\n" + string.Join("\n", sample.Select(item => item.Priority)));
+            Console.WriteLine($"clean development rows={sample.Length}, removed={removed}, eligible={remaining}, SHA256={fingerprint}");
+        }
         var results = new List<Observation>(sample.Length);
         using var file = new TensorFile(Data.Within(root, "weights.safetensors"), cp.WeightsSha256, budget);
         var weights = Assets.LoadWeights(file, cp.Config, budget, out var head);
         try
         {
-            using var device = Device(plan);
+            using var device = Device(plan, gpu);
             var baseline = device.GetMemorySnapshot();
             GpuAdmission.RequireMemory(baseline.FreeBytes, plan.MaximumOwnedBytes);
             using (var model = new CudaFullEncoderTrainer(device, cp.Config, weights, head, plan.MaximumOwnedBytes, budget.Token))
@@ -152,6 +173,7 @@ internal static partial class CorpusWorkflow
                     var input = Workflow.Sequence(tokenizer, row, plan.MaximumTokens, rotate, budget, true);
                     return model.Evaluate(input.Sequence.TokenIds, input.Sequence.MarkerPositions, row.Type, input.Target, budget.Token);
                 }
+                if (booleanOnly) diagnosis = BooleanDevelopment(boolQ, row => Predict(row, false), budget);
                 foreach (var item in sample)
                 {
                     var first = Predict(item.Row, false);
@@ -170,14 +192,27 @@ internal static partial class CorpusWorkflow
             Data.FileHash(auditPath, budget) != auditSha || Data.FileHash(sidecar, budget) != report.StateOverlapFileSha256 ||
             Data.FileHash(tokenizerPath, budget) != inputs.TokenizerSha256)
             throw new InvalidDataException("Snapshot changed during evaluation.");
+        using var process = Process.GetCurrentProcess();
+        budget.Check();
+        if (booleanOnly)
+        {
+            if (diagnosis is null || diagnosis.Metrics.Rows != boolQ.Length)
+                throw new InvalidDataException("Incomplete BoolQ evaluation.");
+            Data.WriteNew(output, new BooleanReport("PASS_BoolQ_development_GPU_forward_only", plan.RunId,
+                inputs, completed, cursorSha, cursor.CheckpointReceiptSha256, cp.WeightsSha256, cp.MomentsSha256,
+                GpuUuid(plan, gpu), process.Id, process.StartTime.ToUniversalTime(), plan.TrainerSha256,
+                evaluatorSha, auditSha, report.StateOverlapFileSha256, BoolQRows, BoolQRows - boolQ.Length,
+                diagnosis, boolQ.Length + 2 * diagnosis.Pairs.Length, 0, false, false), CleanJson.Default.BooleanReport);
+            Console.WriteLine($"Boolean development report SHA256={Data.FileHash(output, budget)}");
+            return;
+        }
         var sources = results.GroupBy(x => x.Item.Source, StringComparer.Ordinal)
             .Select(g => Summarize(g.Key, null, null, g, budget)).ToArray();
         var slices = results.GroupBy(x => (x.Item.Source, x.Item.Row.Type, x.Item.Row.Language))
             .Select(g => Summarize(g.Key.Source, g.Key.Type.ToString(), g.Key.Language, g, budget)).ToArray();
-        using var process = Process.GetCurrentProcess();
         budget.Check();
         Data.WriteNew(output, new CleanReport("PASS_state_disjoint_development_GPU_forward_only", plan.RunId,
-            inputs, completed, cursorSha, cursor.CheckpointReceiptSha256, cp.WeightsSha256, plan.ExpectedGpuUuid,
+            inputs, completed, cursorSha, cursor.CheckpointReceiptSha256, cp.WeightsSha256, GpuUuid(plan, gpu),
             process.Id, process.StartTime.ToUniversalTime(), fingerprint, lengths.Development, results.Count,
             sources.Average(s => s.CrossEntropy), sources.Average(s => s.UniformCrossEntropy), sources, slices,
             false, false, plan.TrainerSha256, evaluatorSha, auditSha, report.StateOverlapFileSha256, keys.Count,

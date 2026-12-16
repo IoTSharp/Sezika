@@ -4,7 +4,7 @@ using Sezika.Cuda;
 // Fixed-size fixtures only (at most 65 vector elements and one tiny encoder layer).
 // CUDA Driver calls cannot be interrupted in-flight; the caller should also enforce a process timeout.
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(
-    args.Length == 1 && args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny" ? 110 :
+    args.Length == 1 && args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny" or "--active-heads" or "--active-heads-tiny" ? 110 :
     args.Length == 2 && args[0] is "--independent-training-aot" or "--independent-training-diagnostic" ? 100 :
     args.Length == 1 && args[0] is "--independent-workflow-tiny" or "--independent-workflow" or "--independent-export-tiny" or "--independent-export" or "--independent-cleanup" or "--independent-adoption" ? 90 : 30));
 ConsoleCancelEventHandler cancelHandler = (_, args) => { args.Cancel = true; deadline.Cancel(); };
@@ -44,6 +44,17 @@ static bool ValidTime(double milliseconds) => double.IsFinite(milliseconds) && m
 
 try
 {
+    if (args.Length == 1 && args[0] is "--active-heads" or "--active-heads-tiny" or "--active-heads-cpu")
+    {
+        global::Sezika.Cuda.Diagnostics.Tests.ActiveHeadChecks.ValidateClocks(Check);
+        if (args[0] == "--active-heads-cpu") return 0;
+        using var activeDevice = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.ActiveHeadChecks.Run(activeDevice, Check, deadline.Token,
+            args[0] == "--active-heads-tiny");
+        CheckNoResources(activeDevice,"active heads release GPU resources");
+        Console.WriteLine($"Active head checks={passed}; synthetic GPU only; quality=NOT_RUN");
+        return 0;
+    }
     if(args.Length==1&&args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny")
     {
         using var optimizationDevice=CudaDevice.Open();

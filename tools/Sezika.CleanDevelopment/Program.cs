@@ -3,18 +3,54 @@ using Sezika.RepositoryTrainer;
 
 try
 {
+    if (args.Length > 0 && args[0] == "v5")
+        return CorpusWorkflow.RunBias(args);
+    if (args.Length > 0 && args[0] == "v5-finish")
+        return CorpusWorkflow.FinishBias(args);
+    if (args.Length > 0 && args[0] == "v5-audit")
+        return CorpusWorkflow.AuditBias(args);
+    if (args.Length > 0 && args[0] is "v5-position" or "v5-consistency")
+        return CorpusWorkflow.RunPosition(args);
+    if (args is ["consistency-gpu", var cancel])
+    {
+        using var test = new RunBudget(120, cancel);
+        CorpusWorkflow.ConsistencyChecks(test, true);
+        return 0;
+    }
+    if (args.Length > 0 && args[0] == "position-audit")
+        return CorpusWorkflow.AuditPosition(args);
+    if (args.Length > 0 && args[0] == "consistency-audit")
+        return CorpusWorkflow.AuditConsistency(args);
+    if (args.Length > 0 && args[0] == "consistency-replay")
+        return CorpusWorkflow.ReplayConsistency(args);
+    if (args.Length > 0 && args[0] == "compare")
+        return CorpusWorkflow.CompareBias(args);
+    if (args.Length > 0 && args[0] is "offset" or "snli-orders")
+        return CorpusWorkflow.MeasureOffset(args);
     if (args is ["check", var receipt])
     {
         using var tiny = new RunBudget(30, null);
         CorpusWorkflow.CleanChecks(tiny);
+        CorpusWorkflow.BooleanChecks(tiny);
+        CorpusWorkflow.ComparisonChecks(tiny);
+        CorpusWorkflow.OffsetChecks(tiny);
+        BiasRows.Check(tiny);
+        BiasSchedule.Check(tiny);
+        BiasTrainingPairs.Check(tiny);
+        CorpusWorkflow.FinishChecks(tiny);
+        CorpusWorkflow.OrderChecks(tiny);
+        CorpusWorkflow.PositionChecks(tiny);
+        CorpusWorkflow.PositionBatchChecks(tiny);
+        CorpusWorkflow.ConsistencyChecks(tiny, false);
         CorpusWorkflow.DiagnosticChecks(receipt, tiny);
         return 0;
     }
-    if (args.Length != 11 || args[0] != "evaluate" ||
+    if (args.Length is not (11 or 12) || args[0] is not ("evaluate" or "boolean") ||
         !int.TryParse(args[9], out int seconds) || seconds is < 1 or > 3600)
-        throw new ArgumentException("evaluate plan plan-sha trainer checkpoint-dir cursor-sha unicode-audit audit-sha report seconds cancel-file");
+        throw new ArgumentException("evaluate|boolean plan plan-sha trainer checkpoint-dir cursor-sha unicode-audit audit-sha report seconds cancel-file [gpu-uuid]");
     using var budget = new RunBudget(seconds, args[10]);
-    CorpusWorkflow.CleanDevelopment(args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], budget);
+    CorpusWorkflow.CleanDevelopment(args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], budget,
+        args[0] == "boolean", args.Length == 12 ? args[11] : null);
     return 0;
 }
 catch (OperationCanceledException) { Console.Error.WriteLine("Cancelled or deadline exceeded."); return 124; }

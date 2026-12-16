@@ -2,11 +2,8 @@ namespace Sezika.Cuda.Diagnostics.Tests;
 
 internal static class FullEncoderOptimizationChecks
 {
-    internal static void Run(CudaDevice device, Action<bool, string> check, CancellationToken cancellation, bool tiny)
+    internal static (ModernBertConfig Config, ModernBertWeights Weights, float[] Head) Fixture(CancellationToken token)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromSeconds(100));
-        var token = deadline.Token;
         // Same nonzero two-layer fixture as FullTrainingChecks (global then local attention).
         var config = new ModernBertConfig
         {
@@ -29,7 +26,15 @@ internal static class FullEncoderOptimizationChecks
                 MlpNorm = [1, 0.95f, 1.05f, 1], MlpUp = Values(48), MlpDown = Values(24)
             }).ToArray()
         };
-        var head = Values(12, 0.8f);
+        return (config, weights, Values(12, 0.8f));
+    }
+
+    internal static void Run(CudaDevice device, Action<bool, string> check, CancellationToken cancellation, bool tiny)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(100));
+        var token = deadline.Token;
+        var (config, weights, head) = Fixture(token);
         const ulong limit = 64UL * 1024 * 1024;
         using var reference = new CudaFullEncoderTrainer(device, config, weights, head, limit, token, optimized: false);
         using var candidate = new CudaFullEncoderTrainer(device, config, weights, head, limit, token);
@@ -180,7 +185,7 @@ internal static class FullEncoderOptimizationChecks
         throw new InvalidOperationException("Batch boundary violation was accepted.");
     }
 
-    private static void Compare(float[] expected, float[] actual, string name, CancellationToken token)
+    internal static void Compare(float[] expected, float[] actual, string name, CancellationToken token)
     {
         if (expected.Length != actual.Length || expected.Length is < 1 or > 48)
             throw new InvalidOperationException($"Unexpected tiny tensor size for {name}.");
