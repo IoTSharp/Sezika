@@ -1,3 +1,21 @@
+# 2026-12-18 six29 完整一轮及固定前缀对照已结束
+
+先读[整轮性能与准入](docs/evidence/bias-v5-performance-2026-12-18.md)和[交叉实验](docs/evidence/bias-v5-factors-2026-12-18.md)。私有根 `.artifacts/v5-factors-20261218-01a27fbc/retry01`，先核 `perf2217.json`、`perf2217-sources.json`、`factors.json`、`fuhai-readback.txt`。终点 `s2217-data` 的五文件已读回，独立开发结果在 `v2217-data/result.json`。six29 已到 2,217 步，不能按同一计划再加步。历史 64 步、原始训练器与 profile 位于下文 labels 私有根，后续断点和评测按来源清单跨两个目录核对。
+
+固定前缀实验使用 retry01/build-out，独立审计使用 retry01/auditbuild-out。外层目录的首次 o29c29 训练中断，无断点，不参与比较。福海 v4 的 stage-0010 下 581,632 步为待验证候选，stage-0009 的 528,384 步为最后已验收阶段。服务仍 failed，无重启、无远端训练写入。未发布或更换默认权重。
+
+# 2026-12-18 六源 v5 八个短程实验均已退出
+
+先读[双种子实验](docs/evidence/bias-v5-labels-2026-12-18.md)。新私有根为 `.artifacts/v5-labels-20261218-01a27fbc`。先核 `verified.json`、`inventory.json`、`identity.json`，执行参数在各自的 req.json。训练与恢复使用 `build-out` 单文件，独立审计使用 `auditbuild-out`。底座在 `base/base`，其父目录也含传输回执。种子为 17、29，配方为 single、six、balanced、focal。各自的 `<配方><种子>-64-data` 均包含五文件断点，对应 `-verify-data` 是独立评测。每条轨迹仅走到 64/2,217 步，勿互换 profile、游标或可执行文件。
+
+本轮开始时，旧 v5 私有目录未在原路径找到，不能按旧 HANDOFF 直接续训。已从同一对话的变更记录恢复上轮缺失的两个源码文件与报告，重新从福海取回原输入，未恢复旧训练权重和回执。旧报告中的历史路径需实核。福海 v4 仍为 failed，未重启。
+
+# 2026-12-17 六源 v5 训练、恢复与三个分支重放已退出
+
+见[同题重放及错误变化](docs/evidence/bias-v5-gated-2026-12-17.md)。本机 `.artifacts/v5-gated-20261217-01a27fbc` 下先读 `comparison.json`、`paired.json`、`gated.json`。五个断点文件在 `C:\Users\mysti\.codex\artifacts\sezika-v5-gated-20261217-01a27fbc\train-data`。已到 2,217 步，全局终点不可按原计划续训。训练和独立读回使用 freeze-out，重放与审计使用 reviewbuild-out。新开发集 dev.jsonl 只供评测。计算目录和模型目录都要留足空间，本轮结束时 C 盘约余 4 GB。未改推理阈值或默认权重。
+
+福海独立 v4 的 `sezika-27910-full.service` 回读为 failed、MainPID=0。最后训练日志 582,860 步，已验证至 528,384 步（stage-0009）。末行异常为 `Existing series or control marker.`，未确认首次中断原因。保留 stage-0010，未重启或写入旧目录。回执见 v4-check.log、prep.log、preflight.log、v4-status.log。下方记录均为历史快照。
+
 # 2026-12-16 SNLI 一致性分支已完成并退出
 
 见[训练及独立重放](docs/evidence/bias-v5-consistency-2026-12-16.md)。本机证据根为 `.artifacts/v5-consistency-20261216-01a27ce5`，先读 `paired.json`、`control.json`、`treatment.json`。新增权重、双矩和游标在 `C:\Users\mysti\.codex\artifacts\sezika-v5-consistency-20261216-01a27ce5\train-data`，已到第 2,217 步。原单次换序和上轮纯六排列交叉熵分支均保留，不能混用游标或 profile。训练用 train1-out，独立审计和重放用 replaybuild-out。

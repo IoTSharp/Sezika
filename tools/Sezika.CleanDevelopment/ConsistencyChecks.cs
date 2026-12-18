@@ -8,6 +8,7 @@ internal static partial class CorpusWorkflow
     internal static void ConsistencyChecks(RunBudget budget, bool gpu)
     {
         budget.Check();
+        CheckSemanticErrors(budget);
         var row = new TrainingRow("order-fixture", Data.Hash("family"), "state", "train", "en",
             MarkerQuestionType.Choice, "context", "question",
             [new("z","first"), new("a","second"), new("m","third")], [0,1,0], Data.Hash("line"), 1)
@@ -19,7 +20,7 @@ internal static partial class CorpusWorkflow
 
         // Independent scalar reference: the minimum mean reverse KL is the negative
         // log of the sum of the unnormalized geometric means, recomputed at every perturbation.
-        double Objective(double[][] probabilities)
+        double Objective(double[][] probabilities, bool includeKl=true)
         {
             budget.Check();
             double ce = 0;
@@ -34,7 +35,7 @@ internal static partial class CorpusWorkflow
                     ce -= variants[i].Target[j] * Math.Log(p) / 6;
                 }
             }
-            return ce - Math.Log(products.Sum(x => Math.Pow(x, 1d / 6)));
+            return includeKl ? ce - Math.Log(products.Sum(x => Math.Pow(x, 1d / 6))) : ce;
         }
         static void Near(double value, double expected, double tolerance, string label)
         {
@@ -45,6 +46,10 @@ internal static partial class CorpusWorkflow
         double[] same = [.25, .625, .125];
         var invariant = Single(ids.Select(v => v.Select(k => same[k]).ToArray()).ToArray());
         var exact = Align(variants, invariant, budget);
+        bool Gate(double[] distribution) => Align(variants,
+            Single(ids.Select(v => v.Select(k => distribution[k]).ToArray()).ToArray()), budget).CorrectFirst;
+        if (!exact.CorrectFirst || Gate([.625,.25,.125]) || Gate([.375,.375,.25]))
+            throw new InvalidDataException("Only a uniquely correct consensus may activate KL.");
         Near(exact.Divergence, 0, 1e-7, "Aligned loss");
         Near(exact.Entropy, -same.Sum(p => p * Math.Log(p)), 1e-6, "Aligned entropy");
         for (int i = 0; i < 6; i++)
@@ -68,6 +73,7 @@ internal static partial class CorpusWorkflow
         Near(ce + aligned.Divergence, Objective(p), 1e-6, "CE plus KL");
         var reversed = Align(variants.Reverse().ToArray(), Single(p).Reverse().ToArray(), budget);
         Near(aligned.Divergence, reversed.Divergence, 1e-7, "Order invariance");
+        if (aligned.CorrectFirst != reversed.CorrectFirst) throw new InvalidDataException("Gate depends on order.");
         const double h = 1e-4;
         for (int i = 0; i < 6; i++)
         {
@@ -77,12 +83,14 @@ internal static partial class CorpusWorkflow
                 Near(aligned.Targets[i][j], reversed.Targets[5-i][j], 1e-7, "Reordered consensus");
                 double z = logits[i][j];
                 logits[i][j] = z + h;
-                double plus = Objective(Softmax());
+                var high = Softmax();
                 logits[i][j] = z - h;
-                double minus = Objective(Softmax());
+                var low = Softmax();
                 logits[i][j] = z;
                 double gradient = (2 * p[i][j] - variants[i].Target[j] - aligned.Targets[i][j]) / 6;
-                Near(gradient, (plus - minus) / (2*h), 2e-7, "Logit derivative");
+                Near(gradient, (Objective(high) - Objective(low)) / (2*h), 2e-7, "Logit derivative");
+                Near((p[i][j] - variants[i].Target[j]) / 6, (Objective(high,false) - Objective(low,false)) / (2*h),
+                    2e-7, "KL off logit derivative");
             }
         }
         void Reject(TrainingRow[] rows, float[][] bad)
@@ -95,12 +103,13 @@ internal static partial class CorpusWorkflow
         Reject(variants[..5], invariant[..5]);
         Reject([variants[1], ..variants[1..]], invariant);
         Reject([variants[0] with { Target = [1,0,0] }, ..variants[1..]], invariant);
+        Reject(variants.Select(v=>v with {Target=v.Target.Select(t=>t==1f?.8f:.1f).ToArray()}).ToArray(),invariant);
         Reject([variants[0] with { Split = "development" }, ..variants[1..]], invariant);
         Reject([variants[0] with { RecordId = "other" }, ..variants[1..]], invariant);
         Reject(variants, [[0f,.5f,.5f], ..invariant[1..]]);
         Reject(variants, [[.3f,.3f,.3f], ..invariant[1..]]);
         Reject(variants, [[float.NaN,.5f,.5f], ..invariant[1..]]);
-        Console.WriteLine("PASS consensus mapping, zero loss, scalar CE + KL, 18 finite differences, order invariance and invalid inputs.");
+        Console.WriteLine("PASS consensus mapping, gate on/off/tie, scalar CE + KL, 18+18 finite differences, order invariance and invalid inputs.");
         if (!gpu) return;
 
         // Three position-specific marker tokens deliberately induce disagreement.
@@ -136,31 +145,46 @@ internal static partial class CorpusWorkflow
             budget.Check();
             return t.Evaluate(x.Ids, x.Markers, x.Type, x.Target, budget.Token).Probabilities.Select(v => (double)v).ToArray();
         }).ToArray();
+        bool includeKl = true;
         double PerturbedLoss()
         {
             budget.Check();
             using var perturbed = Trainer();
-            return Objective(Predictions(perturbed));
+            return Objective(Predictions(perturbed),includeKl);
         }
-        float[] dHead, dNorm;
-        using (var trainer = Trainer())
+        void CheckBranch(bool? enable)
         {
+            budget.Check();
+            using var trainer = Trainer();
             var probabilities = Predictions(trainer);
             var consensus = Align(variants, Single(probabilities), budget);
+            if (enable.HasValue)
+            {
+                // Relabel the same six sequences to force both branches without changing their predictions.
+                int winner = UniqueMaximum(consensus.Targets[0], 3);
+                if (winner < 0) throw new InvalidDataException("GPU fixture has tied consensus.");
+                int target = enable.Value ? winner : (winner + 1) % 3;
+                variants = variants.Select((v,i) => v with { Target=ids[i].Select(k=>k==target?1f:0f).ToArray() }).ToArray();
+                examples = examples.Select((x,i) => x with { Target=variants[i].Target }).ToArray();
+            }
+            includeKl = enable ?? true;
             if (consensus.Divergence < 1e-5) throw new InvalidDataException("GPU fixture lacks disagreement.");
             var mixed = examples.ToArray();
             var factors = Enumerable.Repeat(1f, 6).ToArray();
-            var totals = new ConsistencyTotals();
+            var totals = new ConsistencyTotals(enable.HasValue);
             double correction = totals.Prepare(variants.Select(r => (r,1f)).ToArray(), mixed, factors, trainer, budget);
-            Near(correction, consensus.Entropy, 1e-6, "Entropy correction");
+            Near(correction, includeKl ? consensus.Entropy : 0, 1e-6, "Entropy correction");
             var report = totals.Report(1);
-            if (report is not { Groups: 1, Forwards: 6, Tokens: 24 } || factors.Any(x => x != 2f))
+            if (report is not { Groups: 1, Forwards: 6, Tokens: 24 } || factors.Any(x => x != (includeKl?2f:1f)) ||
+                report.Gate != (enable.HasValue ? new LabelGate(includeKl?1:0, includeKl?0:1) : null) ||
+                (!includeKl && !mixed.SequenceEqual(examples)))
                 throw new InvalidDataException("Consensus weighting or forward count changed.");
-            Near(report.WeightedPenalty, consensus.Divergence, 1e-6, "Weighted penalty");
+            Near(report.WeightedPenalty, includeKl ? consensus.Divergence : 0, 1e-6, "Weighted penalty");
             var result = trainer.BackwardWeightedBatch(mixed, factors, 30, budget.Token);
-            Near(result.Loss - correction, Objective(probabilities), 3e-6, "GPU CE + KL");
-            dHead = trainer.ReadParameter("head.linear.weight", true);
-            dNorm = trainer.ReadParameter("model.final_norm.weight", true);
+            Near(result.Loss - correction, Objective(probabilities, includeKl), 3e-6, "GPU objective");
+            Console.WriteLine($"GPU gate={enable?.ToString() ?? "fixed"}");
+            CheckParameter("head.linear.weight", head, trainer.ReadParameter("head.linear.weight", true));
+            CheckParameter("model.final_norm.weight", weights.FinalNorm, trainer.ReadParameter("model.final_norm.weight", true));
         }
         void CheckParameter(string label, float[] values, float[] gradient)
         {
@@ -181,8 +205,51 @@ internal static partial class CorpusWorkflow
             }
             finally { values[index] = before; }
         }
-        CheckParameter("head.linear.weight", head, dHead);
-        CheckParameter("model.final_norm.weight", weights.FinalNorm, dNorm);
+        CheckBranch(null);
+        CheckBranch(true);
+        CheckBranch(false);
+        using (var probed = Trainer())
+        using (var control = Trainer())
+        {
+            void RejectState(Action action)
+            {
+                budget.Check();
+                try { action(); }
+                catch (InvalidOperationException) { return; }
+                throw new InvalidDataException("Invalid probe state accepted.");
+            }
+            RejectState(probed.DiscardBatchGradient);
+            var other = variants[0] with {Source = variants[0].Source! with {Dataset="AmazonScience/massive"}};
+            var expanded = variants.Select(r => (r, 1f)).Append((other, 1f)).ToArray();
+            var batch = examples.Append(examples[0]).ToArray();
+            var scales = Enumerable.Repeat(1f, 7).ToArray();
+            var probe = ProbeSources(1, expanded, batch, scales, probed, budget);
+            if (probe is not {MassiveRows:1,SnliRows:6}) throw new InvalidDataException("Source batch missing.");
+            RejectState(probed.DiscardBatchGradient);
+            RejectState(()=>probed.ReadParameter("head.linear.weight", true));
+            RejectState(()=>probed.ApplyActiveAdamW(1e-5f, 1e-3f, .01f, budget.Token));
+            if (control.BackwardWeightedBatch(batch,scales,30,budget.Token)!=
+                probed.BackwardWeightedBatch(batch,scales,30,budget.Token))
+                throw new InvalidDataException("Probe changed the subsequent backward pass.");
+            foreach(var tensor in probed.Parameters)
+            {
+                budget.Check();
+                if (!probed.ReadParameter(tensor.Name,true).SequenceEqual(control.ReadParameter(tensor.Name,true)))
+                    throw new InvalidDataException("Probe leaked into the subsequent gradient.");
+            }
+            control.ApplyActiveAdamW(1e-5f,1e-3f,.01f,budget.Token);
+            probed.ApplyActiveAdamW(1e-5f,1e-3f,.01f,budget.Token);
+            foreach(var tensor in probed.Parameters)
+            foreach(var kind in new[]{FullEncoderStateKind.Weight,FullEncoderStateKind.FirstMoment,FullEncoderStateKind.SecondMoment})
+            {
+                budget.Check();
+                if (!probed.ReadState(tensor.Name,kind).SequenceEqual(control.ReadState(tensor.Name,kind)))
+                    throw new InvalidDataException("Probe changed an optimizer tensor.");
+            }
+            if(probed.CompletedHeadUpdates!=control.CompletedHeadUpdates || probed.CompletedUpdates!=1)
+                throw new InvalidDataException("Probe changed clocks.");
+            Console.WriteLine("PASS GPU diagnostic discard, gradients, weights, moments and clocks.");
+        }
         Reclaimed(device, baseline);
     }
 }

@@ -12,7 +12,8 @@ internal sealed record BiasResult(string Mode, string Arm, int BatchSize, InputI
     CudaDeviceInfo Device, ulong PeakBytes, int MaximumTokens, int MaximumTested, int Pid, DateTime StartedUtc,
     int InitialUpdates, BiasProgress Progress, int Tokens, double? MeanLoss, double ComputeSeconds, double SaveSeconds,
     string? CursorSha256, BooleanDiagnostics? BoolQ, DiagnosticGroup[] Choices, bool ExperimentalOnly = true,
-    bool QualityAccepted = false, bool Calibrated = false);
+    bool QualityAccepted = false, bool Calibrated = false,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] LabelTrace? Labels=null);
 
 [JsonSerializable(typeof(BiasCheckpoint))]
 [JsonSerializable(typeof(BiasProgress))]
@@ -94,11 +95,19 @@ internal static partial class CorpusWorkflow
 
     internal static int RunBias(string[] args)
     {
-        if (args.Length != 15 || args[1] is not ("scan" or "profile" or "train" or "evaluate" or "study" or "speed" or "smoke") ||
+        bool factors=args[0]=="v5-factors";
+        bool labels = factors || args[0]=="v5-labels";
+        int seed=17, candidateSeed=0;
+        if (args.Length != (factors?20:labels?19:15) || args[1] is not ("scan" or "profile" or "train" or "evaluate" or "study" or "speed" or "smoke") ||
+            (factors && (args[16]!="six" || !int.TryParse(args[19],out candidateSeed) ||
+                candidateSeed is not (17 or 29) || (args[1]=="train" && (args[8]!="16" || args[11]!="-")))) ||
+            (labels && (args[1] is not ("profile" or "train" or "evaluate") || args[2]!="sqrt" || args[3]!="8" ||
+                !int.TryParse(args[15],out seed) || seed is not (17 or 29) ||
+                args[16] is not ("single" or "six" or "balanced" or "focal"))) ||
             args[2] is not ("sqrt" or "unit" or "two" or "four" or "legacy24") ||
             !int.TryParse(args[3],out int batch) || batch is not (4 or 8 or 16) ||
             !int.TryParse(args[8],out int end) || !int.TryParse(args[13],out int seconds) || seconds is <1 or >14400)
-            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (use - for absent paths)");
+            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (v5-labels appends seed single|six|balanced|focal previous-dev next-dev, v5-factors requires six and appends candidate-seed)");
         using var budget = new RunBudget(seconds,args[14]);
         var mode=args[1];
         var arm=args[2];
@@ -115,7 +124,10 @@ internal static partial class CorpusWorkflow
             (args[11]=="-" ? args[12]!="-" || evaluate : args[12].Length!=64 || !(train || evaluate)))
             throw new InvalidDataException("Require fresh output, exact stage bounds and SHA-bound inputs.");
         var rows=BiasRows.Load(args[4],BiasPackage,budget);
-        var stream=BiasSchedule.Build(rows,arm,budget);
+        string recipe=labels?args[16]:"single";
+        var stream=factors?FactorStream(rows,seed,candidateSeed,budget):
+            BiasSchedule.Build(rows,arm,budget,seed,recipe is "balanced" or "focal");
+        var study=labels?new LabelStudy(seed,recipe,rows,args[17],args[18],budget,candidateSeed):null;
         var dev=rows.Where(x=>x.Split=="development").ToArray();
         var order=Data.Hash(string.Join("\n",stream.Select(x=>x.Row.RecordId)));
         var final=ProgressAt(stream,batch,total,budget);
@@ -127,7 +139,8 @@ internal static partial class CorpusWorkflow
             if (arm=="sqrt" && batch==8) CheckStudyExposure(rows,stream,budget);
             return 0;
         }
-        var run=$"bias-v5-17-{arm}-b{batch}";
+        var run=factors?$"bias-v5-factors-fixed29-o{seed}-c{candidateSeed}-six-b8-v1":
+            labels?$"bias-v5-labels-{seed}-{recipe}-b8-v1":$"bias-v5-17-{arm}-b{batch}";
         var exe=Data.FileHash(Environment.ProcessPath!,budget);
         using var model=IndependentModelLoader.Load(args[5],new(){Kernel=EncoderKernelMode.Scalar},budget.Token);
         if(model.EncoderSha256!=IndependentModelLoader.ConvertedEncoderSha256 || model.TokenizerSha256!=IndependentModelLoader.TokenizerSha256)
@@ -135,8 +148,9 @@ internal static partial class CorpusWorkflow
         var inputs=new InputIdentity(Data.Hash(run+"\n"+exe+"\n"+gpu+"\nactive-mean-unicode-1e-5-1e-3-wd0.01"),
             BiasPackage,BiasPackage,model.EncoderSha256,model.TokenizerSha256,order,CudaFullEncoderTrainer.BackwardManifestSha256);
         var plan=new RunPlan(run,Path.GetDirectoryName(Path.GetFullPath(args[4]))!,BiasPackage,args[5],
-            "4db6b523d60b7da10ace99a27c4d1544e62aa51c",BiasRows.Dataset,"e2e5bc97d62dfbd4e2bbd070542324bb544e6b32",
-            17,total,BiasLimit,256,64,1e-5f,1e-3f,0.01f,LaptopBudget,gpu,true);
+            labels?"671bf7d2b0690d86c93c2741116841a3fa244dcd":"4db6b523d60b7da10ace99a27c4d1544e62aa51c",
+            BiasRows.Dataset,"e2e5bc97d62dfbd4e2bbd070542324bb544e6b32",
+            seed,total,BiasLimit,256,64,1e-5f,1e-3f,0.01f,LaptopBudget,gpu,true);
         FullEncoderExample Encode(TrainingRow row,bool rotate=false)
         {
             var x=Workflow.Sequence(model.Tokenizer,row,BiasLimit,rotate,budget,true);
@@ -159,6 +173,7 @@ internal static partial class CorpusWorkflow
                     Console.WriteLine($"Strict Unicode rows={scanned}/{rows.Length} max={longest}");
             }
             if(scanned!=rows.Length || longestTrain==null) throw new InvalidDataException("Incomplete length scan.");
+            if(study!=null) longest=Math.Max(longest,study.Profile(stream,r=>Encode(r)));
         }
         // SaveCheckpoint owns creation of its destination and rejects any existing directory.
         if(!train) Directory.CreateDirectory(output);
@@ -180,6 +195,9 @@ internal static partial class CorpusWorkflow
             if(Data.FileHash(args[9],budget)!=args[10]) throw new InvalidDataException("Profile SHA mismatch.");
             var proof=Assets.Read(args[9],ExperimentJson.Default.BiasResult);
             if(proof.Mode!="profile" || proof.Inputs!=inputs || proof.BinarySha256!=exe || proof.Device!=device.Info ||
+                (factors && proof.Labels?.Factors?.CandidateSeed!=candidateSeed) ||
+                (labels && (proof.Labels is not {PreviousSha256:NewSnliSha,NextSha256:NextSnliSha} trace ||
+                    trace.Seed!=seed || trace.Recipe!=recipe || trace.PreUpdate.Rows!=proof.Progress.Snli)) ||
                 proof.MaximumTokens is <2 or >BiasLimit || proof.MaximumTested!=proof.MaximumTokens ||
                 proof.PeakBytes>plan.MaximumOwnedBytes || proof.Progress.Updates!=2 || proof.CursorSha256!=null)
                 throw new InvalidDataException("Profile differs. Repeat on the pinned hardware.");
@@ -203,6 +221,7 @@ internal static partial class CorpusWorkflow
             if(args[11]!="-")
             {
                 initial=LoadBiasCheckpoint(args[11],args[12],args[10],plan,inputs,trainer,stream,batch,budget);
+                if(factors && initial!=16) throw new InvalidDataException("Only a complete factor endpoint may be evaluated.");
                 digest=args[12];
             }
             completed=initial;
@@ -217,6 +236,7 @@ internal static partial class CorpusWorkflow
                     return trainer.Evaluate(x.Ids,x.Markers,x.Type,x.Target,budget.Token);
                 }
                 diagnosis=BooleanDevelopment(dev.Where(r=>r.Source!.Dataset==BiasRows.BoolQ).ToArray(),r=>Forward(r,false),budget);
+                study?.Measure(initial,trainer,r=>Encode(r),longest);
                 var observations=new List<Observation>();
                 foreach(var row in dev.Where(r=>r.Type==MarkerQuestionType.Choice))
                 {
@@ -246,11 +266,13 @@ internal static partial class CorpusWorkflow
                         break;
                     }
                     int n=Math.Min(batch,stream.Length-step*batch);
-                    var examples=new FullEncoderExample[n];
-                    var weights=new float[n];
-                    for(int j=0;j<n;j++)
+                    var batchItems=recipe=="single"?stream.AsSpan(step*batch,n).ToArray():
+                        PositionBatch(stream.AsSpan(step*batch,n),budget);
+                    var examples=new FullEncoderExample[batchItems.Length];
+                    var weights=new float[batchItems.Length];
+                    for(int j=0;j<examples.Length;j++)
                     {
-                        var item=stream[step*batch+j];
+                        var item=batchItems[j];
                         if(item.Row.Split!="train") throw new InvalidDataException("Split leak.");
                         examples[j]=Encode(item.Row);
                         if(examples[j].Ids.Length>longest) throw new InvalidDataException("Beyond GPU profile.");
@@ -258,20 +280,28 @@ internal static partial class CorpusWorkflow
                     }
                     if(profile && step==1)
                     {
+                        if(batchItems[0].Row.Source!.Dataset==SnliSource) throw new InvalidDataException("Pressure row in SNLI group.");
                         var x=longestTrain!;
                         examples[0]=x with { Ids=x.Ids.Concat(Enumerable.Repeat(model.Tokenizer.EosId,longest-x.Ids.Length)).ToArray() };
                         weights[0]=1;
                     }
+                    double correction=study?.BeforeUpdate(stream.AsSpan(step*batch,n),batchItems,trainer,
+                        r=>Encode(r),weights,longest)??0;
+                    if(factors && train) study!.Probe(step+1,batchItems,examples,weights,trainer);
                     var result=trainer.BackwardWeightedBatch(examples,weights,120,budget.Token);
                     if(profile && step==1 && !trainer.ReadParameter("model.layers.0.attn.Wqkv.weight",true).Any(v=>float.IsFinite(v) && v!=0))
                         throw new ArithmeticException("Missing encoder gradient.");
                     budget.Check();
                     trainer.ApplyActiveAdamW(plan.EncoderRate,plan.HeadRate,plan.WeightDecay,budget.Token);
                     completed=checked((int)trainer.CompletedUpdates);
-                    loss+=result.Loss;
+                    double objective=result.Loss-correction;
+                    if(!double.IsFinite(objective) || objective< -1e-5) throw new ArithmeticException("Invalid batch objective.");
+                    loss+=objective;
                     tokens+=result.TokenCount;
+                    if(study!=null && train && (factors || completed is 1 or 16 or 64 or 128 || completed==end))
+                        study.Measure(completed,trainer,r=>Encode(r),longest);
                     if(completed==initial+1 || completed%8==0 || completed==end)
-                        Console.WriteLine($"v5 {mode} updates={completed}/{end} records={Math.Min(batch*completed,stream.Length)} loss={result.Loss:R} tokens={tokens} elapsed={timer.Elapsed.TotalSeconds:F2}s");
+                        Console.WriteLine($"v5 {mode} updates={completed}/{end} records={Math.Min(batch*completed,stream.Length)} loss={objective:R} tokens={tokens} elapsed={timer.Elapsed.TotalSeconds:F2}s");
                 }
                 compute=timer.Elapsed.TotalSeconds;
                 if(train)
@@ -293,7 +323,8 @@ internal static partial class CorpusWorkflow
         device.Dispose();
         var report=new BiasResult(mode,arm,batch,inputs,exe,info,peak,longest,profile?longest:0,process.Id,
             process.StartTime.ToUniversalTime(),initial,ProgressAt(stream,batch,completed,budget),tokens,
-            completed==initial?null:loss/(completed-initial),compute,save,digest,diagnosis,choices.ToArray());
+            completed==initial?null:loss/(completed-initial),compute,save,digest,diagnosis,choices.ToArray(),
+            Labels:study?.Report(ProgressAt(stream,batch,completed,budget).Snli-ProgressAt(stream,batch,initial,budget).Snli));
         var destination=Data.Within(output,"result.json");
         Data.WriteNew(destination,report,ExperimentJson.Default.BiasResult);
         Console.WriteLine($"v5 {mode} completed={completed} peak={peak} save_s={save:F2} sha={Data.FileHash(destination,budget)}");

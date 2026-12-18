@@ -1,16 +1,20 @@
 using System.Diagnostics;
+using System.Text.Json.Serialization;
 using Sezika;
 using Sezika.Cuda;
 
 namespace Sezika.RepositoryTrainer;
 
-internal sealed record Consensus(float[][] Targets,double Divergence,double Entropy);
+internal sealed record Consensus(float[][] Targets,double Divergence,double Entropy,bool CorrectFirst);
+internal sealed record LabelGate(int Enabled,int Disabled);
 internal sealed record ConsistencyStats(int Groups,int Forwards,int Tokens,double Seconds,double MeanDivergence,
-    double WeightedPenalty);
+    double WeightedPenalty,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] LabelGate? Gate=null);
 
 internal static partial class CorpusWorkflow
 {
     private const string ConsistencyRunId="bias-v5-snli-six-kl1-from-1536-v1";
+    private const string GatedRunId="bias-v5-snli-six-kl1-correct-first-from-1536-v1";
 
     // For each semantic ID, sum log probabilities across all six positions/orders.
     // The normalized geometric mean minimizes mean KL(q || p_i). At this optimum
@@ -33,7 +37,8 @@ internal static partial class CorpusWorkflow
                 row.RecordId!=first.RecordId || row.State!=first.State || row.Instruction!=first.Instruction ||
                 row.Family!=first.Family || row.Language!=first.Language ||
                 p.Length!=3 || p.Any(v=>!float.IsFinite(v) || v<=0 || v>1) ||
-                Math.Abs(p.Sum(v=>(double)v)-1)>2e-5 || UniqueMaximum(row.Target,3)<0)
+                Math.Abs(p.Sum(v=>(double)v)-1)>2e-5 || row.Target.Any(t=>t is not (0f or 1f)) ||
+                row.Target.Count(t=>t==1f)!=1)
                 throw new InvalidDataException("Inconsistent example, target or probability.");
             double total=p.Sum(v=>(double)v);
             int mask=0,code=0;
@@ -62,16 +67,20 @@ internal static partial class CorpusWorkflow
             budget.Check();
             targets[i]=[(float)q[map[i,0]],(float)q[map[i,1]],(float)q[map[i,2]]];
         }
-        return new(targets,Math.Max(0,-Math.Log(z)),-q.Sum(v=>v*Math.Log(v)));
+        // Compare in the same FP32 representation used in the local targets.
+        // The first order is arbitrary. The label follows its semantic ID.
+        bool correct=UniqueMaximum(targets[0],3)==Array.IndexOf(first.Target,1f);
+        return new(targets,Math.Max(0,-Math.Log(z)),-q.Sum(v=>v*Math.Log(v)),correct);
     }
 
-    private sealed class ConsistencyTotals
+    private sealed class ConsistencyTotals(bool gated=false)
     {
-        private int groups,forwards,tokens;
+        private int groups,forwards,tokens,enabled;
         private double seconds,divergence,penalty;
 
         internal ConsistencyStats Report(int updates) =>
-            new(groups,forwards,tokens,seconds,groups==0?0:divergence/groups,updates==0?0:penalty/updates);
+            new(groups,forwards,tokens,seconds,groups==0?0:divergence/groups,updates==0?0:penalty/updates,
+                gated?new(enabled,groups-enabled):null);
 
         // Only the private training branch calls this. Evaluate every member of
         // a group at the exact pre-update weights and remap q into local order.
@@ -107,6 +116,16 @@ internal static partial class CorpusWorkflow
                     tokens+=x.Ids.Length;
                 }
                 var consensus=Align(rows,probabilities,budget);
+                groups++;
+                divergence+=consensus.Divergence;
+                // Hold the binary decision fixed for this update. A wrong or tied
+                // consensus keeps all six hard targets and their original weights.
+                if(gated && !consensus.CorrectFirst)
+                {
+                    offset+=5;
+                    continue;
+                }
+                enabled++;
                 for(int i=0;i<6;i++)
                 {
                     int index=offset+i;
@@ -116,8 +135,6 @@ internal static partial class CorpusWorkflow
                     examples[index]=x with {Target=target};
                     weights[index]=2*weight;
                 }
-                groups++;
-                divergence+=consensus.Divergence;
                 double factor=6d*weight/items.Length;
                 penalty+=factor*consensus.Divergence;
                 subtract+=factor*consensus.Entropy;

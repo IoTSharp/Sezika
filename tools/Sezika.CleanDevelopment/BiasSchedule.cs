@@ -32,11 +32,11 @@ internal static class BiasSchedule
         _ => throw new InvalidDataException("Unknown arm or missing class mass.")
     };
 
-    private static (TrainingRow Row, float Weight) Prepare(TrainingRow row, Pool pool, float ratio, RunBudget budget)
+    private static (TrainingRow Row, float Weight) Prepare(TrainingRow row, Pool pool, float ratio, RunBudget budget, int seed)
     {
         budget.Check();
         if (row.Type == MarkerQuestionType.Choice)
-            return (ChoicePermutation.Permute(row, 17, 0, budget), 1f);
+            return (ChoicePermutation.Permute(row, seed, 0, budget), 1f);
         if (pool is not (Pool.Civil or Pool.Emotions) || ratio == 1f) return (row, 1f);
         // Preserve soft targets. With the external factor Z, the gradient is Z*p - (t0/r,t1).
         float negative = row.Target[0] / ratio, positive = row.Target[1], z = negative + positive;
@@ -77,9 +77,66 @@ internal static class BiasSchedule
         yield return Pool.No;
     }
 
-    internal static (TrainingRow Row, float Weight)[] Build(TrainingRow[] rows, string arm, RunBudget budget)
+    private static string Prefix(int seed) => seed switch
+    {
+        17 => "bias-v5/17/",
+        29 => "bias-v5/29/",
+        _ => throw new ArgumentOutOfRangeException(nameof(seed), "Expected seed 17 or 29.")
+    };
+
+    // Labels are semantic IDs, not the candidate positions in the source row.
+    private static int SnliLabel(TrainingRow row)
+    {
+        if (Source(row) != Pool.Snli || row.Candidates.Length != 3 ||
+            row.Candidates.Any(c => c.Id is not ("0" or "1" or "2")) ||
+            row.Candidates.Select(c => c.Id).Distinct(StringComparer.Ordinal).Count() != 3)
+            throw new InvalidDataException("Expected the three distinct SNLI training labels.");
+        int target = row.Target switch
+        {
+            [1f, 0f, 0f] => 0,
+            [0f, 1f, 0f] => 1,
+            [0f, 0f, 1f] => 2,
+            _ => throw new InvalidDataException("Expected a one-hot SNLI training label.")
+        };
+        return row.Candidates[target].Id[0] - '0';
+    }
+
+    // Preserve the seeded order within each label. Exhausted queues are skipped, never refilled.
+    private static List<TrainingRow> InterleaveSnli(List<TrainingRow> sorted, int seed, RunBudget budget)
     {
         budget.Check();
+        if (sorted.Count < 1 || sorted.Count > Counts[(int)Pool.Snli])
+            throw new InvalidDataException("Unexpected SNLI training pool size.");
+        Queue<TrainingRow>[] queues = [new(), new(), new()];
+        foreach (var row in sorted)
+        {
+            budget.Check();
+            queues[SnliLabel(row)].Enqueue(row);
+        }
+        var result = new List<TrainingRow>(sorted.Count);
+        int current = seed % 3;
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            budget.Check();
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var queue = queues[current];
+                current = (current + 1) % 3;
+                if (!queue.TryDequeue(out var row)) continue;
+                result.Add(row);
+                break;
+            }
+            if (result.Count != i + 1) throw new InvalidDataException("Missing SNLI training row.");
+            if ((i + 1) % 512 == 0) Console.WriteLine($"SNLI interleaved={i + 1}/{sorted.Count}");
+        }
+        return result;
+    }
+
+    internal static (TrainingRow Row, float Weight)[] Build(TrainingRow[] rows, string arm, RunBudget budget,
+        int seed = 17, bool balanced = false)
+    {
+        budget.Check();
+        string prefix = Prefix(seed);
         if (rows.Length < BiasRows.Train || rows.Length > BiasRows.Maximum)
             throw new InvalidDataException("Expected bounded v5 rows.");
         var groups = new List<TrainingRow>[Counts.Length];
@@ -103,8 +160,9 @@ internal static class BiasSchedule
             groups[i] = groups[i].OrderBy(row =>
             {
                 budget.Check();
-                return Data.Hash("bias-v5/17/" + row.RecordId);
+                return Data.Hash(prefix + row.RecordId);
             }, StringComparer.Ordinal).ThenBy(row => row.RecordId, StringComparer.Ordinal).ToList();
+            if (balanced && (Pool)i == Pool.Snli) groups[i] = InterleaveSnli(groups[i], seed, budget);
             ratios[i] = 1;
             if ((Pool)i is Pool.Civil or Pool.Emotions)
             {
@@ -125,7 +183,7 @@ internal static class BiasSchedule
         {
             budget.Check();
             int i = (int)pool;
-            result[position++] = Prepare(groups[i][indices[i]++], pool, ratios[i], budget);
+            result[position++] = Prepare(groups[i][indices[i]++], pool, ratios[i], budget, seed);
         }
         if (position != result.Length || !indices.SequenceEqual(Counts))
             throw new InvalidDataException("Unconsumed v5 training rows.");
@@ -146,11 +204,48 @@ internal static class BiasSchedule
         {
             budget.Check();
             float ratio = Ratio(arm, 9, 1);
-            var (row, z) = Prepare(soft, Pool.Civil, ratio, budget);
+            var (row, z) = Prepare(soft, Pool.Civil, ratio, budget, 17);
             if (ratio != expected || MathF.Abs(row.Target[0] * z - 0.75f / expected) > 1e-6f ||
                 MathF.Abs(row.Target[1] * z - 0.25f) > 1e-6f || soft.Target[0] != 0.75f)
                 throw new InvalidDataException("Weighted gradient identity differs.");
         }
+        var example = soft with
+        {
+            Type = MarkerQuestionType.Choice,
+            Candidates = [new("1", "Neutral"), new("2", "Contradicted"), new("0", "Entailed")],
+            Target = [0, 0, 1],
+            Source = new("stanfordnlp/snli", "fixture", "fixture", Data.Hash("file"), "train", 1)
+        };
+        var second = example with { RecordId = "b" };
+        var third = example with { RecordId = "c", Target = [1, 0, 0] };
+        var fourth = example with { RecordId = "d", Target = [0, 1, 0] };
+        var fifth = example with { RecordId = "e" };
+        foreach (int seed in new[] { 17, 29 })
+        {
+            budget.Check();
+            if (!InterleaveSnli([third], seed, budget).SequenceEqual([third]))
+                throw new InvalidDataException("SNLI singleton was lost.");
+            var order = InterleaveSnli([example, second, third, fourth, fifth], seed, budget);
+            if (!order.SequenceEqual([fourth, example, third, second, fifth]))
+                throw new InvalidDataException("SNLI class rotation or exhaustion differs.");
+            var (prepared, weight) = Prepare(example, Pool.Snli, 1, budget, seed);
+            if (weight != 1 || SnliLabel(prepared) != 0 ||
+                !prepared.Candidates.SequenceEqual(ChoicePermutation.Permute(example, seed, 0, budget).Candidates))
+                throw new InvalidDataException("Choice seed or truth changed.");
+        }
+        try
+        {
+            _ = SnliLabel(example with { Target = [0.5f, 0, 0.5f] });
+            throw new InvalidOperationException("Soft SNLI target accepted.");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            _ = Prefix(18);
+            throw new InvalidOperationException("Unsupported seed accepted.");
+        }
+        catch (ArgumentOutOfRangeException) { }
+        Console.WriteLine("PASS v5 seeds 17/29, SNLI label rotation, exhaustion and hard targets.");
         int batches = 0;
         var counts = new int[Counts.Length];
         foreach (var batch in Order(budget).Chunk(8))

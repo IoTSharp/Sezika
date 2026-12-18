@@ -22,16 +22,19 @@ internal partial class PositionJson : JsonSerializerContext;
 internal static partial class CorpusWorkflow
 {
     private const string NewSnliSha="057f44d7adaeb1041ea3e74193d625d4eea1b215789fd2e6c763ae55e0797517";
+    private const string NextSnliSha="6aa0acd4a923ade8d5537588a8d20a13f3a3cf952b5786b7907c0cb23b9326ab";
     private const string PositionRunId="bias-v5-snli-six-orders-from-1536-v1";
 
-    private static TrainingRow[] ExtraSnli(string path,TrainingRow[] frozen,RunBudget budget)
+    private static TrainingRow[] ExtraSnli(string path,TrainingRow[] frozen,RunBudget budget,TrainingRow[]? previous=null)
     {
-        if(new FileInfo(path).Length!=65007 || Data.FileHash(path,budget)!=NewSnliSha)
+        string sha=previous==null?NewSnliSha:NextSnliSha;
+        if(new FileInfo(path).Length!=(previous==null?65007:64550) || Data.FileHash(path,budget)!=sha ||
+            previous is {Length:not 64} || frozen.Length!=BiasRows.Maximum)
             throw new InvalidDataException("Extra development cohort mismatch.");
         var ids=new HashSet<string>(StringComparer.Ordinal);
         var families=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var states=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var r in frozen)
+        foreach(var r in frozen.Concat(previous??[]))
         {
             budget.Check();
             ids.Add(r.RecordId);
@@ -53,7 +56,7 @@ internal static partial class CorpusWorkflow
                 throw new InvalidDataException("Non-independent SNLI family, ID, state or invalid candidates.");
             result[i]=row;
         }
-        if(reader.ReadLine()!=null || Data.FileHash(path,budget)!=NewSnliSha)
+        if(reader.ReadLine()!=null || Data.FileHash(path,budget)!=sha)
             throw new InvalidDataException("Additional development denominator changed.");
         return result;
     }
@@ -63,8 +66,9 @@ internal static partial class CorpusWorkflow
         if(args.Length!=13 || args[1] is not ("profile" or "replay" or "baseline" or "smoke" or "train" or "evaluate") ||
             !int.TryParse(args[7],out int end) || !int.TryParse(args[11],out int seconds) || seconds is <1 or >10800)
             throw new ArgumentException("v5-position profile|replay|baseline|smoke|train|evaluate frozen-root extra-jsonl checkpoint cursor-sha output end profile profile-sha gpu seconds cancel");
-        bool consistency=args[0]=="v5-consistency";
-        string runId=consistency?ConsistencyRunId:PositionRunId;
+        bool gated=args[0]=="v5-gated";
+        bool consistency=gated || args[0]=="v5-consistency";
+        string runId=gated?GatedRunId:consistency?ConsistencyRunId:PositionRunId;
         string mode=args[1],root=Path.GetFullPath(args[2]),parent=args[5],dest=Path.GetFullPath(args[6]),gpu=args[10];
         bool profile=mode=="profile", train=mode=="train", evaluate=mode is "evaluate" or "baseline";
         bool ancestor=parent==ForkCursor || parent==ReferenceCursor;
@@ -158,6 +162,8 @@ internal static partial class CorpusWorkflow
             if(tested is not {Mode:"profile",InitialUpdates:ForkStep,Progress.Updates:ForkStep+2,
                     ParentCursorSha256:ForkCursor,AdditionalSha256:NewSnliSha,CursorSha256:null} ||
                 (consistency && tested.Consistency is not {Groups:2,Forwards:12,Tokens:>0}) ||
+                (gated && (tested.Consistency?.Gate is not {Enabled:>=0,Disabled:>=0} gate ||
+                    gate.Enabled+gate.Disabled!=2)) ||
                 tested.Inputs!=inputs || tested.Device!=proof.Device || tested.BinarySha256!=exe ||
                 tested.PeakBytes is 0 or >LaptopBudget || tested.MaximumTokens!=maximum)
                 throw new InvalidDataException("Position profile differs.");
@@ -172,7 +178,7 @@ internal static partial class CorpusWorkflow
         double compute,loss=0,save=0;
         string? digest=null;
         PositionEvaluation? evaluation=null;
-        var totals=consistency && !evaluate && mode!="replay"?new ConsistencyTotals():null;
+        var totals=consistency && !evaluate && mode!="replay"?new ConsistencyTotals(gated):null;
         using(var trainer=new CudaFullEncoderTrainer(device,model.Encoder.Config,model.Encoder.Weights,
             maximumOwnedBytes:LaptopBudget,cancellationToken:budget.Token))
         {

@@ -22,6 +22,8 @@ internal static partial class CorpusWorkflow
     // The treatment changes the objective only. Its control is the six-order CE endpoint.
     internal static int AuditConsistency(string[] args)
     {
+        bool gated=args[0]=="gated-audit";
+        string branch=gated?GatedRunId:ConsistencyRunId;
         if(args.Length!=7 || !int.TryParse(args[5],out int seconds) || seconds is <1 or >900)
             throw new ArgumentException("consistency-audit log-root checkpoint prev-log-root new-report seconds cancel");
         using var budget=new RunBudget(seconds,args[6]);
@@ -65,7 +67,11 @@ internal static partial class CorpusWorkflow
         var profilePath=Current("profile-data/result.json");
         var proof=Assets.Read(profilePath,PositionJson.Default.PositionRun);
         string profileSha=Pin(profilePath);
-        if(proof is not { Mode:"profile", InitialUpdates:ForkStep, Progress.Updates:ForkStep+2,
+        var original=Assets.Read(Data.Within(frozen,"p4-data/result.json"),ExperimentJson.Default.BiasResult);
+        var expectedPlan=Data.Hash(string.Join("\n",branch,proof.BinarySha256,
+            original.Inputs.PlanSha256,FrozenProfile,ForkCursor,NewSnliSha,"sqrt-8-FP32-1e-5-1e-3-0.01-mean-of-six"));
+        if(Pin(Data.Within(frozen,"p4-data/result.json"))!=FrozenProfile || proof.Inputs.PlanSha256!=expectedPlan ||
+            proof is not { Mode:"profile", InitialUpdates:ForkStep, Progress.Updates:ForkStep+2,
                 CursorSha256:null, Consistency:{Groups:2,Forwards:12} } ||
             proof.Device!=control.Device || proof.MaximumTokens!=control.MaximumTokens ||
             proof.Inputs.PlanSha256==control.Inputs.PlanSha256 ||
@@ -88,12 +94,19 @@ internal static partial class CorpusWorkflow
                 Pin(receipt.Executable)!=proof.BinarySha256 || run.Device!=proof.Device || run.Inputs!=proof.Inputs ||
                 run.MaximumTokens!=proof.MaximumTokens || run.PeakBytes is 0 or >LaptopBudget ||
                 run.Mode!=mode || run.ParentCursorSha256!=cursor || run.AdditionalSha256!=NewSnliSha ||
-                !run.ExperimentalOnly || run.QualityAccepted || a.Length!=13 || a[0]!="v5-consistency" ||
+                !run.ExperimentalOnly || run.QualityAccepted || a.Length!=13 || a[0]!=(gated?"v5-gated":"v5-consistency") ||
                 a[1]!=mode || !SamePath(a[2],frozen) || !SamePath(a[3],Old("dev.jsonl")) ||
                 !SamePath(a[4],source) || a[5]!=cursor || !SamePath(a[6],output) ||
                 a[7]!=(mode=="train"?FinalStep.ToString():"0") || (profile?a[8]!="-":!SamePath(a[8],profilePath)) ||
                 a[9]!=(profile?"-":profileSha) || run.ProfileSha256!=a[9] || a[10]!=proof.Device.Uuid)
                 throw new InvalidDataException($"Process identity or arguments differ for {label}.");
+            if(run.Consistency is { } stats)
+            {
+                if(gated ? stats.Gate is not {Enabled:>=0,Disabled:>=0} gate ||
+                    gate.Enabled>stats.Groups || gate.Disabled!=stats.Groups-gate.Enabled ||
+                    (gate.Enabled==0 && stats.WeightedPenalty!=0) : stats.Gate!=null)
+                    throw new InvalidDataException($"Gate denominator differs for {label}.");
+            }
             return (run,Pin(path));
         }
         if(Verify("profile","profile",fork,Current("profile-data"),ForkCursor).Hash!=profileSha)
@@ -113,7 +126,7 @@ internal static partial class CorpusWorkflow
         Console.WriteLine("Checking consistency checkpoint and both optimizer moments.");
         if(Pin(cursorPath)!=trained.CursorSha256 || saved.ProfileSha256!=profileSha ||
             saved.Progress!=trained.Progress || Pin(cpPath)!=saved.CheckpointSha256 ||
-            cp.SchemaVersion!=1 || cp.RunId!=ConsistencyRunId || cp.CompletedUpdates!=FinalStep ||
+            cp.SchemaVersion!=1 || cp.RunId!=branch || cp.CompletedUpdates!=FinalStep ||
             cp.Inputs!=trained.Inputs || cp.CorpusScheduleSha256!=ProgressDigest(trained.Progress) ||
             Pin(Data.Within(checkpoint,"weights.safetensors"))!=cp.WeightsSha256 ||
             Pin(Data.Within(checkpoint,"moments.safetensors"))!=cp.MomentsSha256)
@@ -163,7 +176,7 @@ internal static partial class CorpusWorkflow
             paired.Second!=right.BoolQ.Metrics || paired.SampleSha256!=left.BoolQ.SampleSha256 ||
             paired.SampleSha256!=right.BoolQ.SampleSha256)
             throw new InvalidDataException("Evaluation cohorts or recomputed metrics differ.");
-        var result=new ConsistencyComparison("PASS_MATCHED_PRIVATE_CONSISTENCY",controlHash,pair.TrainingSha256,
+        var result=new ConsistencyComparison(gated?"PASS_MATCHED_PRIVATE_GATED":"PASS_MATCHED_PRIVATE_CONSISTENCY",controlHash,pair.TrainingSha256,
             controlEvalHash,trained.BinarySha256,profileSha,trainHash,readHash,ForkCursor,trained.CursorSha256,
             saved.CheckpointSha256,cp.WeightsSha256,cp.MomentsSha256,NewSnliSha,trained.Progress,trained.LogicalRows,
             trained.ExpandedRows,trained.Tokens,trained.Consistency,control.ComputeSeconds,trained.ComputeSeconds,

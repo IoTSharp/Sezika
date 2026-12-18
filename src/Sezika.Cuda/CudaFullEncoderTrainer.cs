@@ -28,7 +28,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     private readonly bool _optimized;
     private readonly int _synchronizationInterval;
     internal long LayerSynchronizationCount { get; private set; }
-    private bool _disposed,_busy,_poisoned,_hasGradient,_pendingBatch;
+    private bool _disposed,_busy,_poisoned,_hasGradient,_pendingBatch,_discarded;
     private long _updates;
     private int _activeMask;
     private bool? _activeOnly;
@@ -228,6 +228,19 @@ public sealed class CudaFullEncoderTrainer : IDisposable
         return StartBatch(examples,lossWeights,maximumSeconds,cancellationToken,progress);
     }
 
+    /// <summary>Invalidate a completed diagnostic batch without changing weights, moments or update counters.
+    /// The next backward pass clears each gradient buffer before it accumulates any samples.</summary>
+    public void DiscardBatchGradient()
+    {
+        ObjectDisposedException.ThrowIf(_disposed,this);
+        if(_busy||_poisoned||!_pendingBatch||!_hasGradient)
+            throw new InvalidOperationException("A completed unapplied batch is required.");
+        _hasGradient=false;
+        _pendingBatch=false;
+        _activeMask=0;
+        _discarded=true;
+    }
+
     private FullEncoderGradientResult StartBatch(FullEncoderExample[] examples,float[]? lossWeights,
         int maximumSeconds,CancellationToken cancellationToken,Action<int,int>? progress)
     {
@@ -277,6 +290,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
             }
             Check(token,watch,maximumSeconds);
             _hasGradient=true;
+            _discarded=false;
             _pendingBatch=isBatch;
             _activeMask=activeMask;
             return new(loss/examples.Length,tokens,candidates,_updates,CudaEncoderBackwardKernels.SourceSha256,CudaEncoderBackwardKernels.ManifestSha256);
@@ -416,7 +430,7 @@ public sealed class CudaFullEncoderTrainer : IDisposable
     }
     public float[] ReadParameter(string name,bool gradient=false)
     {
-        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned||(_pendingBatch&&!gradient))throw new InvalidOperationException("Unavailable trainer state.");
+        ObjectDisposedException.ThrowIf(_disposed,this);if(_busy||_poisoned||(_pendingBatch&&!gradient)||(_discarded&&gradient))throw new InvalidOperationException("Unavailable trainer state.");
         var p=_parameters.Single(p=>p.Info.Name==name);var result=new float[p.Info.Elements];_device.CopyFromDevice(result,gradient?p.Gradient:p.Weight);return result;
     }
     public float[] ReadState(string name,FullEncoderStateKind kind)

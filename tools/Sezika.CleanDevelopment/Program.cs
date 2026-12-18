@@ -3,13 +3,29 @@ using Sezika.RepositoryTrainer;
 
 try
 {
-    if (args.Length > 0 && args[0] == "v5")
+    if (args.Length > 0 && args[0] is "v5" or "v5-labels" or "v5-factors")
         return CorpusWorkflow.RunBias(args);
+    if (args is ["factor-check", var input, var stop])
+    {
+        using var bounds=new RunBudget(160,stop);
+        CorpusWorkflow.FactorChecks(bounds);
+        CorpusWorkflow.SourceGradientChecks(bounds);
+        CorpusWorkflow.CheckFactorInputs(input,bounds);
+        return 0;
+    }
+    if (args.Length > 0 && args[0] == "label-inventory")
+        return CorpusWorkflow.LabelInventory(args);
+    if (args.Length > 0 && args[0] == "label-audit")
+        return CorpusWorkflow.LabelAudit(args);
+    if (args.Length > 0 && args[0] == "factor-audit")
+        return CorpusWorkflow.FactorAudit(args);
+    if (args.Length > 0 && args[0] == "epoch-performance")
+        return CorpusWorkflow.EpochPerformance(args);
     if (args.Length > 0 && args[0] == "v5-finish")
         return CorpusWorkflow.FinishBias(args);
     if (args.Length > 0 && args[0] == "v5-audit")
         return CorpusWorkflow.AuditBias(args);
-    if (args.Length > 0 && args[0] is "v5-position" or "v5-consistency")
+    if (args.Length > 0 && args[0] is "v5-position" or "v5-consistency" or "v5-gated")
         return CorpusWorkflow.RunPosition(args);
     if (args is ["consistency-gpu", var cancel])
     {
@@ -19,10 +35,12 @@ try
     }
     if (args.Length > 0 && args[0] == "position-audit")
         return CorpusWorkflow.AuditPosition(args);
-    if (args.Length > 0 && args[0] == "consistency-audit")
+    if (args.Length > 0 && args[0] is "consistency-audit" or "gated-audit")
         return CorpusWorkflow.AuditConsistency(args);
-    if (args.Length > 0 && args[0] == "consistency-replay")
+    if (args.Length > 0 && args[0] is "consistency-replay" or "semantic-replay")
         return CorpusWorkflow.ReplayConsistency(args);
+    if (args.Length > 0 && args[0] == "semantic-compare")
+        return CorpusWorkflow.CompareSemantics(args);
     if (args.Length > 0 && args[0] == "compare")
         return CorpusWorkflow.CompareBias(args);
     if (args.Length > 0 && args[0] is "offset" or "snli-orders")
@@ -42,6 +60,10 @@ try
         CorpusWorkflow.PositionChecks(tiny);
         CorpusWorkflow.PositionBatchChecks(tiny);
         CorpusWorkflow.ConsistencyChecks(tiny, false);
+        CorpusWorkflow.LabelMatrixChecks(tiny);
+        CorpusWorkflow.LabelStudyChecks(tiny);
+        CorpusWorkflow.FactorChecks(tiny);
+        CorpusWorkflow.SourceGradientChecks(tiny);
         CorpusWorkflow.DiagnosticChecks(receipt, tiny);
         return 0;
     }
