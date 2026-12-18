@@ -15,14 +15,20 @@ internal static partial class CheckpointVerifier
     private static readonly string[] Payload = ["corpus-cursor.json", "checkpoint.json", "weights.safetensors", "moments.safetensors"];
     private static readonly JsonDocumentOptions Strict = new() { AllowDuplicateProperties = false, MaxDepth = 16 };
 
-    internal static long Verify(string stage, string planPath, string profilePath, string? expectedReportSha,
-        CancellationToken cancellation, bool prune = false)
+    internal readonly record struct Position(long Updates, Heads? Active);
+    internal sealed record Isolated(string PlanSha, string ProfileSha, string CheckpointSha, string CursorSha);
+
+    // A checkpoint found in an interrupted stage can be checked against independently
+    // pinned files, but never qualifies as a completed stage, a seed, or a prune target.
+    internal static Position Verify(string stage, string planPath, string profilePath, string? expectedReportSha,
+        CancellationToken cancellation, bool prune = false, Isolated? isolated = null, Position? predecessor = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromMinutes(10));
         var token = budget.Token;
         token.ThrowIfCancellationRequested();
-        Require(!prune || expectedReportSha != null, "Retirement requires the previously verified report SHA.");
+        Require((isolated == null) == (expectedReportSha != null) && (!prune || isolated == null),
+            "Expected either a pinned stage report or a read-only checkpoint.");
         stage = Path.TrimEndingDirectorySeparator(stage);
         RequireDirectory(stage, token);
         var identities = new Dictionary<string, Stamp>(StringComparer.Ordinal);
@@ -38,32 +44,43 @@ internal static partial class CheckpointVerifier
             return bytes;
         }
 
-        var reportBytes = Read(Path.Combine(stage, "training-report.json"));
-        Require(expectedReportSha == null || Digest(reportBytes).Equals(expectedReportSha, StringComparison.OrdinalIgnoreCase),
-            "Stage report digest differs.");
         var planBytes = Read(planPath);
-        Require(planBytes.AsSpan().SequenceEqual(Read(Path.Combine(stage, "run-plan.json"))), "Stage plan changed.");
-        var reclaimed = Encoding.UTF8.GetString(Read(Path.Combine(stage, "resources-reclaimed.txt")));
-        Require(reclaimed.TrimEnd('\r', '\n') == "PASS_owned_buffers_modules_restored_and_context_disposed", "GPU release receipt missing.");
+        var profileBytes = Read(profilePath);
+        byte[]? reportBytes = null;
+        if (isolated == null)
+        {
+            reportBytes = Read(Path.Combine(stage, "training-report.json"));
+            Require(Digest(reportBytes).Equals(expectedReportSha, StringComparison.OrdinalIgnoreCase), "Stage report digest differs.");
+            Require(planBytes.AsSpan().SequenceEqual(Read(Path.Combine(stage, "run-plan.json"))), "Stage plan changed.");
+            var reclaimed = Encoding.UTF8.GetString(Read(Path.Combine(stage, "resources-reclaimed.txt")));
+            Require(reclaimed.TrimEnd('\r', '\n') == "PASS_owned_buffers_modules_restored_and_context_disposed", "GPU release receipt missing.");
+        }
+        else
+            Require(Digest(planBytes).Equals(isolated.PlanSha, StringComparison.OrdinalIgnoreCase) &&
+                Digest(profileBytes).Equals(isolated.ProfileSha, StringComparison.OrdinalIgnoreCase), "Pinned plan or profile differs.");
         using var planDocument = JsonDocument.Parse(planBytes, Strict);
-        using var reportDocument = JsonDocument.Parse(reportBytes, Strict);
-        using var profileDocument = JsonDocument.Parse(Read(profilePath), Strict);
+        using var reportDocument = reportBytes == null ? null : JsonDocument.Parse(reportBytes, Strict);
+        using var profileDocument = JsonDocument.Parse(profileBytes, Strict);
         var plan = planDocument.RootElement;
-        var report = reportDocument.RootElement;
+        var report = reportDocument?.RootElement ?? default;
         var profile = profileDocument.RootElement;
         var run = Text(plan, "RunId");
         var gpu = Text(plan, "ExpectedGpuUuid");
         long records = Number(plan, "TrainRecords"), epochs = Number(plan, "Epochs");
-        long global = checked(records * epochs), initial = Number(report, "InitialUpdates"), end = Number(report, "CompletedUpdates");
-        long requested = Number(report, "StageRequestedUpdates"), interval = Number(report, "CheckpointEvery");
         var version = Number(plan, "SchemaVersion");
         var schedule = Text(plan, "Schedule");
-        Require(version is 3 or 4 && schedule == (version == 3 ? "source_balanced_v3" : "source_balanced_v4") &&
+        Require(version is 3 or 4 or 5 && schedule == $"source_balanced_v{version}" &&
             Text(plan, "SequenceEncoding") == "json-unicode-v1" && plan.GetProperty("ExperimentalOnly").GetBoolean() &&
-            records is >= 2 and <= 50_000_000 && epochs is >= 1 and <= 16 &&
-            interval is >= 1 and <= 1_000_000 && initial >= 0 && initial < end && end <= global &&
-            requested >= end - initial && requested <= global - initial, "Unexpected balanced training plan or stage range.");
-        var algorithm = schedule + Order + (version == 4 ? Recipe : "");
+            records is >= 2 and <= 50_000_000 && epochs is >= 1 and <= 16, "Unexpected balanced training plan.");
+        var batch = BatchSize(version);
+        var global = Updates(records, epochs, batch);
+        var algorithm = version == 5
+            ? schedule + Order.Replace(";lr=", ";loss_scale=", StringComparison.Ordinal) + Recipe + ";batch=8;snli=all6-mean;adamw=active-heads-v1"
+            : schedule + Order + (version == 4 ? Recipe : "");
+        if (version == 5)
+            Require(Number(plan, "Seed") == 17 && Number(profile, "BatchSize") == batch &&
+                Number(profile, "PeakOwnedBytes") > 0 && Number(profile, "PeakOwnedBytes") <= Number(plan, "MaximumOwnedBytes"),
+                "Unexpected v5 profile or seed.");
         var inputs = profile.GetProperty("Inputs");
         var manifest = Text(plan, "CorpusManifestSha256");
         var order = FormattableString.Invariant($"{algorithm}\n{Number(plan, "Seed")}\n{epochs}\n{records}\n{manifest}\n{Text(plan, "LengthReportSha256")}");
@@ -72,53 +89,86 @@ internal static partial class CheckpointVerifier
             Text(profile, "Status") == "PASS_real_base_corpus_profile_only" && Text(profile, "RunId") == run &&
             Text(profile, "GpuUuid") == gpu && Number(profile, "MaximumTokensTested") == Number(plan, "MaximumTokens") &&
             !profile.GetProperty("QualityAccepted").GetBoolean(), "Plan, profile or order differs.");
-        Require(Text(report, "RunId") == run && Text(report, "GpuUuid") == gpu && Number(report, "GlobalUpdates") == global &&
-            Number(report, "CompletedEpochs") == end / records && Number(report, "WithinEpoch") == end % records &&
-            JsonElement.DeepEquals(report.GetProperty("Inputs"), inputs) && Number(report, "ProcessId") > 0 &&
-            report.GetProperty("FullCorpusEpochCoverage").GetBoolean() == (end == global) &&
-            !report.GetProperty("Calibrated").GetBoolean() && !report.GetProperty("QualityAccepted").GetBoolean() &&
-            double.IsFinite(report.GetProperty("MeanObservedLoss").GetDouble()) &&
-            Number(report, "PeakOwnedBytes") <= Number(plan, "MaximumOwnedBytes"), "Inconsistent GPU stage receipt.");
-        var status = end == global ? "PASS_all_requested_corpus_epochs_GPU_saved_only" :
-            end == initial + requested ? "PASS_bounded_corpus_GPU_phase_saved_only" : "PARTIAL_safe_boundary_checkpoint_saved";
-        Require(Text(report, "Status") == status && (!prune || end < global), "Unexpected stage status or attempted final checkpoint retirement.");
-
-        // At most one preceding periodic checkpoint is retained by the trainer.
-        long prior = (end - 1) / interval * interval;
-        long[] steps = prior > initial ? [prior, end] : [end];
-        var directories = steps.Select(x => Path.Combine(stage, "checkpoint-" + x.ToString("D10", CultureInfo.InvariantCulture))).ToArray();
-        CheckEntries(stage, directories, token);
+        long end;
+        long[] steps;
+        string[] directories;
+        if (isolated == null)
+        {
+            long initial = Number(report, "InitialUpdates"), interval = Number(report, "CheckpointEvery");
+            long requested = Number(report, "StageRequestedUpdates");
+            end = Number(report, "CompletedUpdates");
+            Require(interval is >= 1 and <= 1_000_000 && initial >= 0 && initial < end && end <= global &&
+                requested >= end - initial && requested <= global - initial &&
+                (predecessor == null || predecessor.Value.Updates == initial), "Unexpected stage range or predecessor.");
+            long physical = Records(end, records, batch);
+            Require(Text(report, "RunId") == run && Text(report, "GpuUuid") == gpu && Number(report, "GlobalUpdates") == global &&
+                Number(report, "CompletedEpochs") == physical / records && Number(report, "WithinEpoch") == physical % records &&
+                JsonElement.DeepEquals(report.GetProperty("Inputs"), inputs) && Number(report, "ProcessId") > 0 &&
+                report.GetProperty("FullCorpusEpochCoverage").GetBoolean() == (end == global) &&
+                !report.GetProperty("Calibrated").GetBoolean() && !report.GetProperty("QualityAccepted").GetBoolean() &&
+                double.IsFinite(report.GetProperty("MeanObservedLoss").GetDouble()) &&
+                Number(report, "PeakOwnedBytes") <= Number(plan, "MaximumOwnedBytes"), "Inconsistent GPU stage receipt.");
+            var status = end == global ? "PASS_all_requested_corpus_epochs_GPU_saved_only" :
+                end == initial + requested ? "PASS_bounded_corpus_GPU_phase_saved_only" : "PARTIAL_safe_boundary_checkpoint_saved";
+            Require(Text(report, "Status") == status && (!prune || end < global), "Unexpected stage status or attempted final checkpoint retirement.");
+            if (version == 5)
+                CheckAccounting(report, physical, physical - Records(initial, records, batch), Number(plan, "MaximumTokens"), token);
+            // At most one preceding periodic checkpoint is retained by the trainer.
+            long prior = (end - 1) / interval * interval;
+            steps = prior > initial ? [prior, end] : [end];
+            directories = steps.Select(x => Path.Combine(stage, "checkpoint-" + x.ToString("D10", CultureInfo.InvariantCulture))).ToArray();
+            CheckEntries(stage, directories, token);
+        }
+        else
+        {
+            var name = Path.GetFileName(stage);
+            Require(name.Length == 21 && name.StartsWith("checkpoint-", StringComparison.Ordinal), "Expected checkpoint-NNNNNNNNNN.");
+            end = long.Parse(name.AsSpan(11), NumberStyles.None, CultureInfo.InvariantCulture);
+            Require(end > 0 && end <= global, "Checkpoint outside the plan.");
+            steps = [end];
+            directories = [stage];
+        }
         var buffer = new byte[1024 * 1024];
         for (int i = 0; i < directories.Length; i++)
         {
             var directory = directories[i];
             var step = steps[i];
+            var physical = Records(step, records, batch);
             RequireDirectory(directory, token);
             CheckEntries(directory, null, token);
             var cpBytes = Read(Path.Combine(directory, "checkpoint.json"));
             var cursorBytes = Read(Path.Combine(directory, "corpus-cursor.json"));
             var cpSha = Digest(cpBytes);
             if (step == end)
-                Require(cpSha == Text(report, "CheckpointReceiptSha256") && Digest(cursorBytes) == Text(report, "CursorReceiptSha256"),
-                    "Stage report does not bind the last checkpoint.");
+                Require(cpSha.Equals(isolated?.CheckpointSha ?? Text(report, "CheckpointReceiptSha256"), StringComparison.OrdinalIgnoreCase) &&
+                    Digest(cursorBytes).Equals(isolated?.CursorSha ?? Text(report, "CursorReceiptSha256"), StringComparison.OrdinalIgnoreCase),
+                    "Pinned checkpoint or cursor digest differs.");
             using var cpDocument = JsonDocument.Parse(cpBytes, Strict);
             using var cursorDocument = JsonDocument.Parse(cursorBytes, Strict);
             var cp = cpDocument.RootElement;
             var cursor = cursorDocument.RootElement;
-            Require(Number(cp, "SchemaVersion") == 1 && Number(cursor, "SchemaVersion") == 1 &&
+            Require(Number(cp, "SchemaVersion") == 1 && Number(cursor, "SchemaVersion") == (version == 5 ? 2 : 1) &&
                 Text(cp, "RunId") == run && Text(cursor, "RunId") == run &&
                 Number(cp, "CompletedUpdates") == step && Number(cursor, "CompletedUpdates") == step &&
                 JsonElement.DeepEquals(cp.GetProperty("Inputs"), inputs) && JsonElement.DeepEquals(cursor.GetProperty("Inputs"), inputs) &&
                 Text(cursor, "CheckpointReceiptSha256") == cpSha && Text(cursor, "ScheduleAlgorithm") == algorithm,
                 "Checkpoint/cursor identity differs.");
             var inner = cursor.GetProperty("Schedule");
-            Require(Number(inner, "SchemaVersion") == 3 && Text(inner, "Algorithm") == algorithm && Number(inner, "Completed") == step &&
+            Require(Number(inner, "SchemaVersion") == 3 && Text(inner, "Algorithm") == algorithm && Number(inner, "Completed") == physical &&
                 !inner.TryGetProperty("NextSource", out _) && Digest(Encoding.UTF8.GetBytes(inner.GetRawText())) == Text(cp, "CorpusScheduleSha256"),
                 "Physical schedule digest differs.");
             foreach (var part in new[] { cursor, inner })
                 Require(Number(part, "TrainingRecordsPerEpoch") == records && Number(part, "PlannedEpochs") == epochs &&
-                    Number(part, "Epoch") == step / records && Number(part, "WithinEpoch") == step % records, "Epoch position differs.");
-            CheckSources(inner, step % records, Number(plan, "Seed"), step / records, token);
+                    Number(part, "Epoch") == physical / records && Number(part, "WithinEpoch") == physical % records, "Epoch position differs.");
+            CheckSources(inner, physical % records, Number(plan, "Seed"), physical / records, token);
+            if (version == 5)
+            {
+                var active = Heads.Read(cp);
+                Require(active == Heads.Read(inner) && (isolated != null || step != end || active == Heads.Read(report)),
+                    "AdamW head counters differ across the checkpoint, schedule and stage.");
+                active.Check(step, predecessor);
+                predecessor = new Position(step, active);
+            }
             foreach (var (file, field) in new[] { ("weights.safetensors", "WeightsSha256"), ("moments.safetensors", "MomentsSha256") })
             {
                 var path = Path.Combine(directory, file);
@@ -144,7 +194,7 @@ internal static partial class CheckpointVerifier
 
         // Validate the entire set before the first unlink. Nothing else in the stage
         // is a deletion target. Never recursively remove a directory.
-        CheckEntries(stage, directories, token);
+        if (isolated == null) CheckEntries(stage, directories, token);
         foreach (var directory in directories) CheckEntries(directory, null, token);
         foreach (var (file, stamp) in identities)
             Require(Inspect(file, token) == stamp, "File replaced during independent readback.");
@@ -162,7 +212,7 @@ internal static partial class CheckpointVerifier
                 Directory.Delete(directory, false);
             }
         }
-        return end;
+        return new Position(end, version == 5 ? predecessor?.Active : null);
     }
 
     private static void CheckSources(JsonElement schedule, long within, long seed, long epoch, CancellationToken token)

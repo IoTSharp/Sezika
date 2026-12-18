@@ -12,6 +12,7 @@ internal sealed record InputIdentity(string PlanSha256,string DataManifestSha256
 internal sealed record CheckpointReceipt(int SchemaVersion,string RunId,long CompletedUpdates,InputIdentity Inputs,ModernBertConfig Config,string WeightsSha256,string MomentsSha256)
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? CorpusScheduleSha256 {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public HeadUpdateCounts? Heads {get;init;}
 }
 internal sealed record PackageReceipt(int SchemaVersion,string RunId,string Method,string SourceCommit,string DatasetCommit,string ModelCommit,
     InputIdentity Inputs,ModernBertConfig Config,long CompletedUpdates,string WeightsSha256,string TokenizerSha256,string CheckpointReceiptSha256,
@@ -43,27 +44,33 @@ internal static class Assets
         }
         var weights=new ModernBertWeights{TokenEmbeddings=Tensor("model.embeddings.tok_embeddings.weight"),EmbeddingNorm=Tensor("model.embeddings.norm.weight"),FinalNorm=Tensor("model.final_norm.weight"),Layers=layers};weights.Validate(config);return weights;
     }
-    internal static string SaveCheckpoint(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget,string? corpusScheduleSha256=null)
+    internal static string SaveCheckpoint(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget,string? corpusScheduleSha256=null,bool activeHeads=false)
     {
         if(corpusScheduleSha256 is not null&&(corpusScheduleSha256.Length!=64||!corpusScheduleSha256.All(char.IsAsciiHexDigit)))throw new InvalidDataException("Invalid corpus schedule SHA.");
         if(Directory.Exists(root))throw new IOException("Checkpoint exists; preserve it.");Directory.CreateDirectory(root);
         var weights=TensorFile.Write(Data.Within(root,"weights.safetensors"),trainer.Parameters,p=>trainer.ReadState(p.Name,FullEncoderStateKind.Weight),budget);
         var moments=trainer.Parameters.SelectMany(p=>new[]{p with{Name="first."+p.Name},p with{Name="second."+p.Name}}).ToArray();
         var optimizer=TensorFile.Write(Data.Within(root,"moments.safetensors"),moments,p=>trainer.ReadState(p.Name[(p.Name.StartsWith("first.",StringComparison.Ordinal)?6:7)..],p.Name.StartsWith("first.",StringComparison.Ordinal)?FullEncoderStateKind.FirstMoment:FullEncoderStateKind.SecondMoment),budget);
-        var receipt=new CheckpointReceipt(1,plan.RunId,trainer.CompletedUpdates,inputs,trainer.Config,weights,optimizer){CorpusScheduleSha256=corpusScheduleSha256};
+        var receipt=new CheckpointReceipt(1,plan.RunId,trainer.CompletedUpdates,inputs,trainer.Config,weights,optimizer)
+            {CorpusScheduleSha256=corpusScheduleSha256,Heads=activeHeads?trainer.CompletedHeadUpdates:null};
         // Open/validate headers and payload hashes before the complete marker exists.
         using(var wf=new TensorFile(Data.Within(root,"weights.safetensors"),weights,budget))wf.RequireNames(trainer.Parameters.Select(p=>p.Name));
         using(var mf=new TensorFile(Data.Within(root,"moments.safetensors"),optimizer,budget))mf.RequireNames(moments.Select(p=>p.Name));
         var path=Data.Within(root,"checkpoint.json");Data.WriteNew(path,receipt,TrainerJson.Default.CheckpointReceipt);return path;
     }
-    internal static void Restore(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget)
+    internal static void Restore(string root,RunPlan plan,InputIdentity inputs,CudaFullEncoderTrainer trainer,RunBudget budget,HeadUpdateCounts? expectedHeads=null)
     {
         var checkpoint=Read(Data.Within(root,"checkpoint.json"),TrainerJson.Default.CheckpointReceipt);
         if(checkpoint.SchemaVersion!=1||checkpoint.RunId!=plan.RunId||checkpoint.Inputs!=inputs||checkpoint.Config!=trainer.Config||checkpoint.CompletedUpdates<1||checkpoint.CompletedUpdates>=plan.MaximumUpdates)throw new InvalidDataException("Resume checkpoint identity/configuration/cursor differs.");
         using var weights=new TensorFile(Data.Within(root,"weights.safetensors"),checkpoint.WeightsSha256,budget);
         using var moments=new TensorFile(Data.Within(root,"moments.safetensors"),checkpoint.MomentsSha256,budget);
         weights.RequireNames(trainer.Parameters.Select(p=>p.Name));moments.RequireNames(trainer.Parameters.SelectMany(p=>new[]{"first."+p.Name,"second."+p.Name}));
-        trainer.RestoreState(checkpoint.CompletedUpdates,(p,kind)=>kind==FullEncoderStateKind.Weight?weights.Read(p.Name,p.Shape,budget):moments.Read((kind==FullEncoderStateKind.FirstMoment?"first.":"second.")+p.Name,p.Shape,budget),budget.Token);
+        if(checkpoint.Heads!=expectedHeads)throw new InvalidDataException("Checkpoint and expected optimizer clocks differ.");
+        float[] ReadTensor(FullEncoderParameter p,FullEncoderStateKind kind)=>kind==FullEncoderStateKind.Weight
+            ? weights.Read(p.Name,p.Shape,budget)
+            : moments.Read((kind==FullEncoderStateKind.FirstMoment?"first.":"second.")+p.Name,p.Shape,budget);
+        if(expectedHeads is { } heads) trainer.RestoreActiveState(checkpoint.CompletedUpdates,heads,ReadTensor,budget.Token);
+        else trainer.RestoreState(checkpoint.CompletedUpdates,ReadTensor,budget.Token);
     }
     internal static void CopyNew(string source,string destination,RunBudget budget)
     {

@@ -21,6 +21,10 @@ internal sealed record CorpusScheduleCursor(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CorpusSchedulePosition[]? Sources { get; init; }
+
+    // Included in the schedule digest only for committed v5 optimizer boundaries.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Sezika.Cuda.HeadUpdateCounts? Heads { get; init; }
 }
 
 internal sealed class CorpusSchedule : IDisposable
@@ -58,7 +62,7 @@ internal sealed class CorpusSchedule : IDisposable
             .ToDictionary(group => group.Key, group => group.Select(item => item.index).ToArray(), StringComparer.Ordinal);
         if (shardsBySource.Count is < 1 or > 128 || shardsBySource.Keys.Any(string.IsNullOrWhiteSpace))
             throw new InvalidDataException("Explicit training source item bound 128.");
-        if (plan.Schedule is CorpusWorkflow.ProportionalSchedule or CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule)
+        if (plan.Schedule is CorpusWorkflow.ProportionalSchedule or CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule or CorpusWorkflow.BatchSchedule)
         {
             if (completed != 0 && saved is null)
                 throw new InvalidDataException("Proportional resume requires a bound physical cursor.");
@@ -174,6 +178,9 @@ internal sealed class CorpusSchedule : IDisposable
     {
         var checkpointSha = checkpoint.CorpusScheduleSha256;
         var schedule = cursor.Schedule;
+        if (checkpoint.Heads != schedule?.Heads || (cursor.SchemaVersion == 2) != checkpoint.Heads.HasValue)
+            throw new InvalidDataException("Missing or mismatched active head clocks.");
+        checkpoint.Heads?.Validate(checkpoint.CompletedUpdates);
         if (checkpointSha is null && schedule is null && cursor.ScheduleAlgorithm == CorpusWorkflow.ScheduleAlgorithm)
             return;
         if (checkpointSha is null || schedule is null || schedule.Algorithm != cursor.ScheduleAlgorithm || checkpointSha != Hash(schedule))
@@ -184,7 +191,7 @@ internal sealed class CorpusSchedule : IDisposable
     {
         ValidateShape(cursor);
         if (cursor.Algorithm != CorpusWorkflow.Algorithm(plan) ||
-            (cursor.SchemaVersion == 3) != (plan.Schedule is CorpusWorkflow.ProportionalSchedule or CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule) ||
+            (cursor.SchemaVersion == 3) != (plan.Schedule is CorpusWorkflow.ProportionalSchedule or CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule or CorpusWorkflow.BatchSchedule) ||
             cursor.Completed != completed ||
             cursor.TrainingRecordsPerEpoch != plan.TrainRecords || cursor.PlannedEpochs != plan.Epochs ||
             cursor.Epoch != completed / plan.TrainRecords || cursor.WithinEpoch != completed % plan.TrainRecords)
@@ -246,7 +253,7 @@ internal sealed class CorpusSchedule : IDisposable
             // Read their exclusion ledgers through EOF rather than silently dropping the source.
             var totals = order.Select(source => trainingBySource.GetValueOrDefault(source)).ToArray();
             var seen = saved?.Select(position => position.Accepted).ToArray() ?? new long[order.Length];
-            proportional = new ProportionalOrder(totals, seen, budget, plan.Schedule is CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule);
+            proportional = new ProportionalOrder(totals, seen, budget, plan.Schedule is CorpusWorkflow.BalancedSchedule or CorpusWorkflow.WeightedSchedule or CorpusWorkflow.BatchSchedule);
             for (var index = 0; index < order.Length; index++)
             {
                 budget.Check();

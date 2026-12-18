@@ -35,6 +35,7 @@ internal sealed record CorpusProfileReceipt(
     double ElapsedSeconds,ulong PeakOwnedBytes,bool SyntheticMaximumLengthProbe,bool QualityAccepted)
 {
     public double CheckpointSeconds {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public int BatchSize {get;init;}
 }
 internal sealed record CorpusCursorReceipt(
     int SchemaVersion,string RunId,InputIdentity Inputs,long CompletedUpdates,long Epoch,long WithinEpoch,
@@ -51,8 +52,15 @@ internal sealed record CorpusStageReceipt(
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? StopReason {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public int CheckpointEvery {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public Dictionary<string,SourceTiming>? StageBySource {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public Sezika.Cuda.HeadUpdateCounts? Heads {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long CompletedRecords {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageExamples {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageTokens {get;init;}
 }
-internal sealed record SourceTiming(int Rows,long Tokens,double ComputeSeconds,float RateScale);
+internal sealed record SourceTiming(int Rows,long Tokens,double ComputeSeconds,float RateScale)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long Examples {get;init;}
+}
 internal sealed record CorpusPackageReceipt(
     int SchemaVersion,string RunId,string Method,string SourceCommit,string DatasetCommit,string ModelCommit,
     InputIdentity Inputs,Sezika.ModernBertConfig Config,long CompletedUpdates,string WeightsSha256,string TokenizerSha256,

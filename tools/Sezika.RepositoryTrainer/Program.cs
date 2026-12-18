@@ -24,8 +24,8 @@ if(args.Length==0||args[0]=="help")
     Console.WriteLine("RepositoryTrainer bank-probe --data <open-root> --bank-sha <rows sha> --base-model <mmBERT> --gpu-uuid <uuid> --output <fresh> --timeout-seconds 600");
     Console.WriteLine("RepositoryTrainer open-profile|open-train|open-evaluate --data <root> --base-model <mmBERT> --gpu-uuid <pinned> --output <fresh> [--profile <receipt> --profile-sha <sha> --checkpoint <saved> --checkpoint-sha <sha> --updates <stage size> --per-source <evaluation sample>]");
     Console.WriteLine("RepositoryTrainer corpus-schedule-check --output <fresh-json> (bounded synthetic and gzip scheduling/resume checks; no GPU)");
-    Console.WriteLine("RepositoryTrainer corpus-launch-check --plan <balanced v3 or v4 plan> --count <1..4096> --output <fresh-json> (strict Unicode training prefix, verifies all shards at 17 or more)");
-    Console.WriteLine("RepositoryTrainer corpus-recipe-check (synthetic v4 weighted loss and Choice ID checks, no GPU)");
+    Console.WriteLine("RepositoryTrainer corpus-launch-check --plan <balanced v3/v4/v5 plan> --count <1..4096> --output <fresh-json> (strict Unicode training prefix, verifies all shards at 17 or more)");
+    Console.WriteLine("RepositoryTrainer corpus-recipe-check (synthetic v4/v5 weighted loss and Choice ID checks, no GPU)");
     Console.WriteLine("RepositoryTrainer corpus-source-policy-check|corpus-length-scan-check --output <fresh-json> (bounded synthetic admission, interruption and tamper checks; no GPU)");
     Console.WriteLine("RepositoryTrainer corpus-length-pilot --corpus <root> --corpus-sha <64hex> --bindings-sha <64hex> --tokenizer <json> --source-policy <json> --source-policy-sha <64hex> --per-source 32 --output <fresh-json> (bounded preprocessing diagnostic; no full coverage or GPU claim)");
     Console.WriteLine("RepositoryTrainer profile|train --plan <pinned-json> --output <fresh-directory> [--profile <real-base-profile>] [--resume <complete-checkpoint>]");
@@ -44,7 +44,7 @@ using var budget=new RunBudget(Number("--timeout-seconds",900,1,86400),options.G
 try
 {
     if(args[0]=="corpus-schedule-check"){CorpusWorkflow.SchedulerChecks(Need("--output"),budget);return 0;}
-    if(args[0]=="corpus-recipe-check"){Console.WriteLine($"v4 recipe checks={CorpusRecipe.Check(budget)}");return 0;}
+    if(args[0]=="corpus-recipe-check"){Console.WriteLine($"v4/v5 recipe checks={CorpusRecipe.Check(budget)}");return 0;}
     if(args[0]=="corpus-launch-check"){CorpusWorkflow.LaunchCheck(Need("--plan"),Need("--output"),Number("--count",1,1,4096),budget);return 0;}
     if(args[0]=="diagnostic-check"){CorpusWorkflow.DiagnosticChecks(Need("--output"),budget);return 0;}
     if(args[0]=="open-set-check"){Console.WriteLine($"metrics checks={OpenSetMetrics.SelfTest(budget)}");return 0;}

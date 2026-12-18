@@ -15,11 +15,13 @@ internal static class CorpusRecipe
         budget.Check();
         if (row.Split != "train")
             throw new InvalidDataException("Only training records may enter the training recipe.");
-        if (plan.SchemaVersion != 4)
+        if (plan.SchemaVersion is 1 or 2 or 3)
             return (row, training && (step & 1) == 1, 1f);
-        if (plan.Schedule != CorpusWorkflow.WeightedSchedule || step < 0 || step >= checked(plan.TrainRecords * plan.Epochs) ||
+        // In v5 this is the original row index, not the optimizer update number.
+        if ((plan.SchemaVersion, plan.Schedule) is not ((4, CorpusWorkflow.WeightedSchedule) or (5, CorpusWorkflow.BatchSchedule)) ||
+            step < 0 || step >= checked(plan.TrainRecords * plan.Epochs) ||
             string.IsNullOrWhiteSpace(row.Source?.Dataset))
-            throw new InvalidDataException("Expected a bounded v4 training step with a pinned source.");
+            throw new InvalidDataException("Expected a bounded v4/v5 training row with a pinned source.");
 
         if (row.Type == MarkerQuestionType.Choice)
         {
@@ -31,7 +33,7 @@ internal static class CorpusRecipe
 
         // For soft labels let q = (t_false / 24, t_true) and Z = sum(q).
         // Cross entropy with q/Z and a loss factor Z gives dL/dlogit = Z*p - q.
-        // The optimizer still sees one full update per original record.
+        // The caller applies the source factor separately to each v5 row.
         if (row.Candidates is not [{ Id: "false" }, { Id: "true" }] || row.Target.Length != 2 ||
             row.Target[0] is < 0 or > 1 || row.Target[1] is < 0 or > 1 ||
             Math.Abs(row.Target[0] + row.Target[1] - 1f) > 1e-5f)
@@ -101,6 +103,46 @@ internal static class CorpusRecipe
         Reject(() => Prepare(plan, row, 12, true, budget));
         Reject(() => CorpusWorkflow.Algorithm(plan with { SchemaVersion = 3 }));
         Reject(() => CorpusWorkflow.Algorithm(legacy with { SchemaVersion = 4 }));
+        var batchPlan = plan with { SchemaVersion = 5, Schedule = CorpusWorkflow.BatchSchedule };
+        var snli = choice with
+        {
+            Source = source with { Dataset = CorpusBatch.SnliSource },
+            Candidates = [new("1","neutral"), new("2","contradiction"), new("0","entailment")],
+            Target = [0,1,0]
+        };
+        var prepared = Prepare(batchPlan, snli, 0, true, budget);
+        var tiny = CorpusBatch.Expand([(prepared.Row, prepared.LossWeight)], budget);
+        Require(!prepared.Rotate && tiny.Length == 6 && tiny.All(x => x.Weight == 1f) &&
+            tiny.Select(x => string.Concat(x.Row.Candidates.Select(c => c.Id))).Distinct().Count() == 6 &&
+            tiny.All(x => x.Row.Candidates[Array.IndexOf(x.Row.Target, 1f)].Id == "2"));
+        Console.WriteLine("PASS v5 single SNLI row, all six orders and semantic target.");
+        var weighted = Prepare(batchPlan, soft, 1, true, budget);
+        Require(weighted.LossWeight == sample.LossWeight && weighted.Row.Target.SequenceEqual(sample.Row.Target));
+        var nextEpoch = Prepare(batchPlan, snli, batchPlan.TrainRecords, true, budget);
+        Require(nextEpoch.Row.Candidates.SequenceEqual(prepared.Row.Candidates.Skip(1).Append(prepared.Row.Candidates[0])) &&
+            nextEpoch.Row.Target.SequenceEqual(prepared.Row.Target.Skip(1).Append(prepared.Row.Target[0])));
+        var massive = snli with { Source = source with { Dataset = "AmazonScience/massive" } };
+        float factor = CorpusWorkflow.RateScale(400_000);
+        var mixed = CorpusBatch.Expand([(prepared.Row, factor), (weighted.Row, weighted.LossWeight * factor), (massive, 1f)], budget);
+        Require(mixed.Length == 8 && mixed[6].Row == weighted.Row && mixed[7].Row == massive &&
+            Math.Abs(mixed.Take(6).Sum(x => (double)x.Weight) / mixed.Length - factor / 3d) < 1e-7 &&
+            Math.Abs(mixed[6].Weight / mixed.Length - weighted.LossWeight * factor / 3d) < 1e-7 &&
+            Math.Abs(mixed[7].Weight / mixed.Length - 1d / 3) < 1e-7);
+        var full = CorpusBatch.Expand(Enumerable.Repeat((snli, factor), 8).ToArray(), budget);
+        Require(full.Length == 48 && full.All(x => x.Weight == factor));
+        Reject(() => Prepare(plan with { SchemaVersion = 5 }, row, 0, true, budget));
+        Reject(() => Prepare(batchPlan, row, 12, true, budget));
+        Reject(() => CorpusBatch.Expand([], budget));
+        Reject(() => CorpusBatch.Expand(Enumerable.Repeat((snli, 1f), 9).ToArray(), budget));
+        Reject(() => CorpusBatch.Expand([(snli with { Split = "development" }, 1f)], budget));
+        Reject(() => CorpusBatch.Expand([(snli with { Source = null }, 1f)], budget));
+        Reject(() => CorpusBatch.Expand([(snli with { Type = MarkerQuestionType.Score }, 1f)], budget));
+        Reject(() => CorpusBatch.Expand([(snli with { Target = [0,0.5f,0.5f] }, 1f)], budget));
+        Reject(() => CorpusBatch.Expand([(snli with { Candidates = [snli.Candidates[0], snli.Candidates[0], snli.Candidates[2]] }, 1f)], budget));
+        Reject(() => CorpusBatch.Expand([(snli, float.NaN)], budget));
+        Reject(() => CorpusBatch.Expand([(row, 0f)], budget));
+        Reject(() => CorpusBatch.Expand([(row, 2f)], budget));
+        Console.WriteLine("PASS v5 mixed, short and full batches, weight normalization and invalid inputs.");
         return checks;
     }
 }

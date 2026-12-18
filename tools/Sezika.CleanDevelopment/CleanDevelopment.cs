@@ -20,7 +20,14 @@ internal sealed record CleanReport(string Status, string RunId, InputIdentity In
     DiagnosticGroup[] Slices, bool QualityAccepted, bool Calibrated,
     string TrainerSha256, string EvaluatorSha256, string UnicodeAuditSha256, string StateOverlapFileSha256,
     int ExcludedStates, long OverlapRowsRemoved, long EligibleDevelopmentRecords, int ValidationPerSource,
-    int OriginalForwards, int RotatedForwards, int AdaptationUpdates, string MomentsSha256);
+    int OriginalForwards, int RotatedForwards, int AdaptationUpdates, string MomentsSha256)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SnliDevelopment? Snli { get; init; }
+}
+
+internal sealed record SnliDevelopment(PositionMetrics Positions, SemanticSummary Overall,
+    SemanticSummary[] ByLabel, int[][] Votes);
 
 internal sealed record BooleanReport(string Status, string RunId, InputIdentity Inputs, long Updates,
     string CursorSha256, string CheckpointSha256, string WeightsSha256, string MomentsSha256, string GpuUuid,
@@ -99,12 +106,12 @@ internal static partial class CorpusWorkflow
         // In this process Environment.ProcessPath identifies the evaluator. Verify the actual
         // frozen training executable supplied separately, without running it or changing the plan.
         _ = Algorithm(plan);
-        if (plan.SchemaVersion is not (3 or 4) || plan.SequenceEncoding != "json-unicode-v1" ||
+        if (plan.SchemaVersion is not (3 or 4 or 5) || plan.SequenceEncoding != "json-unicode-v1" ||
             plan.TrainerSha256 is not { Length: 64 } || Data.FileHash(trainer, budget) != plan.TrainerSha256 ||
             !plan.ExperimentalOnly || plan.Epochs != 1 || plan.TrainRecords != 14_592_720 ||
             plan.MaximumTokens != 8192 || plan.MaximumOwnedBytes is < 1048576 or > 25769803776 ||
             plan.Seed != 17 || plan.ExpectedGpuUuid.Length != 32)
-            throw new InvalidDataException("Private v3/v4 plan or trainer identity mismatch.");
+            throw new InvalidDataException("Private v3/v4/v5 plan or trainer identity mismatch.");
         var evaluatorSha = Data.FileHash(Environment.ProcessPath!, budget);
         var corpus = new Corpus(plan.CorpusRoot, plan.CorpusManifestSha256, plan.CorpusBindingsSha256, budget);
         var lengths = Lengths(plan, corpus, budget);
@@ -158,6 +165,7 @@ internal static partial class CorpusWorkflow
             Console.WriteLine($"clean development rows={sample.Length}, removed={removed}, eligible={remaining}, SHA256={fingerprint}");
         }
         var results = new List<Observation>(sample.Length);
+        SnliDevelopment? snli = null;
         using var file = new TensorFile(Data.Within(root, "weights.safetensors"), cp.WeightsSha256, budget);
         var weights = Assets.LoadWeights(file, cp.Config, budget, out var head);
         try
@@ -181,6 +189,24 @@ internal static partial class CorpusWorkflow
                     results.Add(new(item, first, rotated));
                     if (results.Count == 1 || results.Count % 16 == 0)
                         Console.WriteLine($"clean development GPU forward={results.Count}/{sample.Length}");
+                }
+                if (!booleanOnly && plan.SchemaVersion == 5)
+                {
+                    var cohort = sample.Where(x => x.Source == SnliSource).Select(x => x.Row).ToArray();
+                    if (cohort.Length != PerSource) throw new InvalidDataException("Missing SNLI development rows.");
+                    // Record all six orders separately from the original/rotated benchmark.
+                    // True and predicted classes are semantic IDs (0,1,2), with column 3 for a tie.
+                    int[][] votes = [new int[4], new int[4], new int[4]];
+                    var errors = MeasureErrors(cohort, row => Predict(row, false), budget, (row, result) =>
+                    {
+                        int truth = SnliClass(row.Candidates[UniqueMaximum(row.Target, 3)]);
+                        int best = UniqueMaximum(result.Probabilities, 3);
+                        votes[truth][best < 0 ? 3 : SnliClass(row.Candidates[best])]++;
+                    });
+                    if (votes.Sum(x => x.Sum()) != 6 * PerSource ||
+                        votes[0][0] + votes[1][1] + votes[2][2] != errors.Overall.Hits)
+                        throw new InvalidDataException("Unexpected SNLI vote or hit count.");
+                    snli = new(errors.Positions, errors.Overall, errors.ByLabel, votes);
                 }
                 if (model.CompletedUpdates != 0) throw new InvalidDataException("Unexpected optimizer update.");
             }
@@ -216,7 +242,7 @@ internal static partial class CorpusWorkflow
             process.Id, process.StartTime.ToUniversalTime(), fingerprint, lengths.Development, results.Count,
             sources.Average(s => s.CrossEntropy), sources.Average(s => s.UniformCrossEntropy), sources, slices,
             false, false, plan.TrainerSha256, evaluatorSha, auditSha, report.StateOverlapFileSha256, keys.Count,
-            removed, remaining, PerSource, results.Count, sources.Sum(x => x.Rotations), 0, cp.MomentsSha256),
+            removed, remaining, PerSource, results.Count, sources.Sum(x => x.Rotations), 0, cp.MomentsSha256) { Snli = snli },
             CleanJson.Default.CleanReport);
         Console.WriteLine($"clean development report SHA256={Data.FileHash(output, budget)}");
     }

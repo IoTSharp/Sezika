@@ -12,7 +12,15 @@ try
     if (args is ["check"]) { Series.Check(); return 0; }
     if (args is ["verify", var stage, var plan, var profile, var reportSha])
     {
-        Console.WriteLine($"verified={CheckpointVerifier.Verify(stage, plan, profile, reportSha, CancellationToken.None)}");
+        Console.WriteLine($"verified={CheckpointVerifier.Verify(stage, plan, profile, reportSha, CancellationToken.None).Updates}");
+        return 0;
+    }
+    if (args is ["verify-checkpoint", var directory, var planPath, var planSha, var profilePath, var profileSha,
+                 var checkpointSha, var cursorSha])
+    {
+        var position = CheckpointVerifier.Verify(directory, planPath, profilePath, null, CancellationToken.None,
+            isolated: new(planSha, profileSha, checkpointSha, cursorSha));
+        Console.WriteLine($"checkpoint_only={position.Updates} stage_verified=false optimizer_restore=NOT_RUN");
         return 0;
     }
     if (args is not ["run", var root, var identity, var profileHash, var auditHash, var seed,
@@ -33,7 +41,7 @@ internal sealed class Series : IDisposable
     private readonly string planHash, profileHash, auditHash;
     private readonly int seconds, stages, size;
     private readonly CancellationTokenSource deadline;
-    private const long Total = 14_592_720;
+    private const long TrainRecords = 14_592_720;
     private const long GiB = 1L << 30;
     private int Remaining => seconds - (int)Math.Ceiling(watch.Elapsed.TotalSeconds);
 
@@ -68,17 +76,24 @@ internal sealed class Series : IDisposable
     internal static void Check()
     {
         using var timer = new CancellationTokenSource(2000);
+        CheckpointVerifier.CheckBatch(timer.Token);
+        var totalV5 = CheckpointVerifier.Updates(TrainRecords, 1, CheckpointVerifier.BatchSize(5));
+        Need(totalV5 == 1_824_090 && CheckpointVerifier.Records(totalV5, TrainRecords, 8) == TrainRecords,
+            "Full training denominator differs.");
         for (int i = 0; i < 2; i++)
         {
             timer.Token.ThrowIfCancellationRequested();
-            Need(Bound(Total - 2 + i, 4) == 2 - i, "Final stage exceeded denominator.");
+            Need(Bound(TrainRecords - 2 + i, 4, TrainRecords) == 2 - i &&
+                Bound(totalV5 - 2 + i, 4, totalV5) == 2 - i, "Final stage exceeded denominator.");
         }
-        Need(Bound(256, 1) == 1 && Bound(Total, 8) == 0 && Unhealthy(3, 90) &&
+        Need(Bound(256, 1, TrainRecords) == 1 && Bound(totalV5, 8, totalV5) == 0 &&
+            Bound(259, 65536, totalV5) == 3837 && Unhealthy(3, 90) &&
             Unhealthy(0, 31) && !Unhealthy(2, 40), "Safety boundaries differ.");
-        Console.WriteLine("PASS arithmetic and guard checks only");
+        Console.WriteLine("PASS arithmetic, v5 accounting, head counter and guard checks only");
     }
 
-    private static int Bound(long done, int width) => checked((int)Math.Min(Total - done, width));
+    private static int Bound(long done, int width, long total) =>
+        checked((int)Math.Min(total - done, width >= 4096 && done < 4096 ? 4096 - done : width));
     private static bool Unhealthy(int consecutive, long freeGiB) => consecutive >= 3 || freeGiB < 32;
     private static void Need(bool valid, string message) { if (!valid) throw new InvalidDataException(message); }
     private static string Hash(string path)
@@ -94,18 +109,19 @@ internal sealed class Series : IDisposable
         return doc.RootElement.Clone();
     }
 
-    private void Inputs()
+    private int Inputs()
     {
         var audit = Path.Combine(root, "unicode.json");
         Need(Hash(plan) == planHash && Hash(profile) == profileHash && Hash(audit) == auditHash, "Inputs changed.");
         var p = Read(plan);
         var a = Read(audit);
         var pr = Read(profile);
-        Need(p.GetProperty("Epochs").GetInt32() == 1 && p.GetProperty("TrainRecords").GetInt64() == Total &&
+        int version = p.GetProperty("SchemaVersion").GetInt32();
+        Need(p.GetProperty("Epochs").GetInt32() == 1 && p.GetProperty("TrainRecords").GetInt64() == TrainRecords &&
              p.GetProperty("MaximumOwnedBytes").GetInt64() <= 14 * GiB &&
              p.GetProperty("MaximumTokens").GetInt32() == 8192 &&
              p.GetProperty("TrainerSha256").GetString() == Hash(trainer) &&
-             a.GetProperty("CompleteUnicodeScan").GetBoolean() && a.GetProperty("Train").GetInt64() == Total &&
+             a.GetProperty("CompleteUnicodeScan").GetBoolean() && a.GetProperty("Train").GetInt64() == TrainRecords &&
              a.GetProperty("ShardEofs").GetInt32() == 353 && a.GetProperty("Development").GetInt32() == 1619168 &&
              a.GetProperty("Family").GetProperty("SplitOverlap").GetInt64() == 0 &&
              a.GetProperty("OriginalTokenSequence").GetProperty("SplitOverlap").GetInt64() == 0 &&
@@ -114,6 +130,7 @@ internal sealed class Series : IDisposable
              "Complete private training admission differs.");
         foreach (var field in new[] { "SequenceEncoding", "CorpusManifestSha256", "CorpusBindingsSha256", "LengthReportSha256", "MaximumTokens" })
             Need(JsonElement.DeepEquals(p.GetProperty(field), a.GetProperty(field)), $"Audit field {field} differs.");
+        return version;
     }
 
     private long Free() => new DriveInfo(root).AvailableFreeSpace / GiB;
@@ -174,15 +191,29 @@ internal sealed class Series : IDisposable
         throw new TimeoutException("Stage cleanup deadline exceeded.");
     }
 
-    private void Evaluate(string stage, long done, JsonElement report)
+    private JsonElement Baseline(int version)
     {
-        var baselinePath = Path.Combine(root, "clean-v4.json");
+        var baselinePath = Path.Combine(root, version == 5 ? "clean-v5.json" : "clean-v4.json");
         Need(Hash(baselinePath) == Environment.GetEnvironmentVariable("SEZIKA_BASELINE_SHA256"), "Baseline digest differs.");
         var baseline = Read(baselinePath);
         Need(Hash(Path.Combine(root, "Clean")) == baseline.GetProperty("EvaluatorSha256").GetString() &&
              baseline.GetProperty("UnicodeAuditSha256").GetString() == auditHash &&
              baseline.GetProperty("Inputs").GetProperty("PlanSha256").GetString() == planHash,
              "Clean evaluator or baseline identity differs.");
+        if (version == 5)
+            Need(baseline.GetProperty("Status").GetString() == "PASS_state_disjoint_development_GPU_forward_only" &&
+                 JsonElement.DeepEquals(baseline.GetProperty("Inputs"), Read(profile).GetProperty("Inputs")) &&
+                 baseline.GetProperty("TrainerSha256").GetString() == Hash(trainer) &&
+                 baseline.GetProperty("StateOverlapFileSha256").GetString() == Hash(Path.Combine(root, "unicode.json.state-overlap.sha256")) &&
+                 baseline.GetProperty("SampleRows").GetInt32() == 544 && baseline.GetProperty("AdaptationUpdates").GetInt32() == 0 &&
+                 !baseline.GetProperty("Calibrated").GetBoolean() && !baseline.GetProperty("QualityAccepted").GetBoolean(),
+                 "Invalid v5 development baseline.");
+        return baseline;
+    }
+
+    private void Evaluate(string stage, long done, JsonElement report, int version)
+    {
+        var baseline = Baseline(version);
         var dest = Path.Combine(stage, "development.json");
         var cursor = report.GetProperty("CursorReceiptSha256").GetString()!;
         var pid = Execute(1200, "evaluate", plan, planHash, trainer, Path.Combine(stage, $"checkpoint-{done:D10}"),
@@ -201,35 +232,41 @@ internal sealed class Series : IDisposable
     {
         using var mutex = new FileStream(Path.Combine(root, "supervisor.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         Need(!Path.Exists(series) && !Path.Exists(cancel) && !Path.Exists(stop), "Existing series or control marker.");
-        Inputs();
-        var done = CheckpointVerifier.Verify(seed, plan, profile, reportHash, deadline.Token);
+        int version = Inputs();
+        int batch = CheckpointVerifier.BatchSize(version);
+        long total = CheckpointVerifier.Updates(TrainRecords, 1, batch);
+        var position = CheckpointVerifier.Verify(seed, plan, profile, reportHash, deadline.Token);
+        var done = position.Updates;
+        if (version == 5 && done < total) _ = Baseline(version);
         var previous = seed;
         Directory.CreateDirectory(series);
         using var ledger = new StreamWriter(new FileStream(Path.Combine(series, "verified.tsv"), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
         var keep = new Queue<(string Stage, string Report)>();
-        for (int index = 1; index <= stages && done < Total && Remaining >= 1500; index++)
+        for (int index = 1; index <= stages && done < total && Remaining >= 1500; index++)
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(86400, Remaining)));
             if (Path.Exists(stop) || Path.Exists(cancel)) break;
-            Inputs();
+            Need(Inputs() == version, "Plan version changed.");
             string stage = Path.Combine(series, $"stage-{index:D4}");
-            int count = Bound(done, size);
-            if (size >= 4096 && done < 4096) count = (int)(4096 - done);
+            int count = Bound(done, size, total);
             var checkpoint = Path.Combine(previous, $"checkpoint-{done:D10}");
-            var pid = Execute(Math.Min(21600, Remaining - 600), "train-corpus", "--plan", plan, "--profile", profile,
+            // Reserve up to 150 seconds for the child to exit and ten minutes for
+            // independent checkpoint verification before the series deadline.
+            var pid = Execute(Math.Min(21600, Remaining - 780), "train-corpus", "--plan", plan, "--profile", profile,
                 "--resume", checkpoint, "--stage-updates", count.ToString(), "--stop-file", stop, "--output", stage);
             var path = Path.Combine(stage, "training-report.json");
             string sha = Hash(path);
             var report = Read(path);
             Need(report.GetProperty("InitialUpdates").GetInt64() == done && report.GetProperty("ProcessId").GetInt32() == pid &&
                  report.GetProperty("StageRequestedUpdates").GetInt64() == count, "Broken predecessor or trainer PID.");
-            done = CheckpointVerifier.Verify(stage, plan, profile, sha, deadline.Token);
+            position = CheckpointVerifier.Verify(stage, plan, profile, sha, deadline.Token, predecessor: position);
+            done = position.Updates;
             ledger.WriteLine($"{DateTime.UtcNow:O}\t{done}\t{stage}\t{sha}\t{report.GetProperty("CursorReceiptSha256").GetString()}");
-            Console.WriteLine($"verified={done}/{Total} stage={stage} report={sha} seconds_left={Remaining}");
+            Console.WriteLine($"verified={done}/{total} records={CheckpointVerifier.Records(done, TrainRecords, batch)}/{TrainRecords} stage={stage} report={sha} seconds_left={Remaining}");
             previous = stage;
             keep.Enqueue((stage, sha));
-            if (done < Total && Remaining > 1800 && !Path.Exists(cancel) && !Path.Exists(stop))
-                Evaluate(stage, done, report);
+            if (done < total && Remaining > 1800 && !Path.Exists(cancel) && !Path.Exists(stop))
+                Evaluate(stage, done, report, version);
             if (keep.Count > 2 && Remaining > 1200 && !Path.Exists(cancel) && !Path.Exists(stop))
             {
                 var retired = keep.Dequeue();
@@ -237,14 +274,14 @@ internal sealed class Series : IDisposable
                 Console.WriteLine($"retired={retired.Stage} report={retired.Report}");
             }
         }
-        if (done == Total && Remaining > 1500 && !Path.Exists(stop) && !Path.Exists(cancel))
+        if (done == total && Remaining > 1500 && !Path.Exists(stop) && !Path.Exists(cancel))
         {
             var package = Path.Combine(previous, "corpus-package.json");
             Execute(Math.Min(21600, Remaining - 600), "validate-corpus", "--plan", plan, "--package", previous,
                 "--package-sha", Hash(package), "--output", Path.Combine(series, "validation.json"));
             Console.WriteLine($"validated={done} quality_accepted=false calibrated=false");
         }
-        else Console.WriteLine($"saved={done}/{Total} stopped={Path.Exists(stop)} cancelled={Path.Exists(cancel)} validation=NOT_RUN");
+        else Console.WriteLine($"saved={done}/{total} stopped={Path.Exists(stop)} cancelled={Path.Exists(cancel)} validation=NOT_RUN");
         return 0;
     }
 
