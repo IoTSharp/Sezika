@@ -1,3 +1,9 @@
+# 2026-12-19 福海 v5 已进入第三阶段
+
+先读[阶段结果与看板回退说明](docs/evidence/general17-v5-board-2026-12-19.md)。[实时看板](http://211.149.170.42:18080/sezika-training/)和[根路径](http://211.149.170.42:18080/)均为 v5。第二个常驻阶段验收到 20,480 步，下一目标 36,864。现场以 full.log、full/verified.tsv 和各阶段 development.json 的实时回读为准，注意滚动回收。不要重复启动任务。MASSIVE 0/32 与 BoolQ 负例 0/15 需继续跟踪。
+
+监控目录 `/opt/sezika-v5-monitor-01a28829`，独立采集单元 `sezika-v5-progress.service` 与 `sezika-training-monitor.service`。部署配置保留于私有根，先核身份和 SHA，再操作对应单元。Web 增加兼容旧路径后只重启监控服务，运行中的采集器仍使用 Monitor.root-only 对应映像，采集代码一致。训练和看板分离。
+
 # 2026-12-18 福海 17 源 v5 已接续全量训练
 
 先读[训练、恢复与开发基线](docs/evidence/general17-v5-2026-12-18.md)。远端任务根 `/root/sezika-experiments/general-v5-20261218-01a28829`，临时单元 `sz-28829-full.service`，启动时主进程 2792601。先看现场单元、`full.log`、`full/verified.tsv`、STOP/CANCEL、磁盘、GPU 消费者及业务健康。新任务的 1,824,090 次更新对应 14,592,720 条原始记录。代码与本机回执根分别为 `d95d48927f5c27322984c4ac67a745f9262fd350` 和 `.artifacts/general-v5-20261218-01a28829`。只读核当时身份，不能凭旧 PID 操作。
