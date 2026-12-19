@@ -17,15 +17,24 @@ if (args is ["check-input", var fixture])
     Collector.Check(fixture, limit.Token);
     return;
 }
-if (args is ["collect", var root, var destination])
+if (args is ["check-series", var mirror, var config])
 {
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    var binding = SeriesBinding.Load(config, mirror, replay: true, limit.Token);
+    Collector.CheckSeries(mirror, binding, limit.Token);
+    return;
+}
+if (args is ["collect", var root, var destination, ..] && args.Length <= 4)
+{
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    var binding = args.Length == 4 ? SeriesBinding.Load(args[3], root, replay: false, limit.Token) : SeriesBinding.Original;
     var host = Host.CreateApplicationBuilder();
-    host.Services.AddHostedService(_ => new Collector(root, destination));
+    host.Services.AddHostedService(_ => new Collector(root, destination, binding));
     await host.Build().RunAsync();
     return;
 }
 if (args is not ["serve", var status, var port] || port is not ("15837" or "15838"))
-    throw new ArgumentException("check | check-input root | collect root status | serve status 15837|15838");
+    throw new ArgumentException("check | check-input root | check-series root config.json | collect root status [config.json] | serve status 15837|15838");
 
 var builder = WebApplication.CreateBuilder();
 builder.WebHost.UseUrls("http://127.0.0.1:" + port);

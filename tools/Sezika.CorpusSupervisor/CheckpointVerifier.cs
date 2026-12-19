@@ -15,13 +15,58 @@ internal static partial class CheckpointVerifier
     private static readonly string[] Payload = ["corpus-cursor.json", "checkpoint.json", "weights.safetensors", "moments.safetensors"];
     private static readonly JsonDocumentOptions Strict = new() { AllowDuplicateProperties = false, MaxDepth = 16 };
 
-    internal readonly record struct Position(long Updates, Heads? Active);
+    // Hold the verified endpoint values, so a Clean receipt can be bound to
+    // exactly the four files that passed readback, without reopening metadata.
+    internal sealed record SerialEndpoint(string RunId, string GpuUuid, string TrainerSha256,
+        string CursorSha256, string CheckpointSha256, string WeightsSha256, string MomentsSha256);
+    internal readonly record struct Position(long Updates, Heads? Active, SerialEndpoint? Serial = null)
+    {
+        internal bool Retired { get; init; }
+    }
     internal sealed record Isolated(string PlanSha, string ProfileSha, string CheckpointSha, string CursorSha);
+
+    // Independent pin of the combined backward and performance PTX manifests.
+    private const string SerialManifest = "23218EC6EDE5D64CAEBF1E17E7D87C031C3FA32270F37136631597F56FF30324";
+
+    private static bool SerialExecution(JsonElement plan, JsonElement inputs)
+    {
+        if (!plan.TryGetProperty("ExecutionMode", out var mode) || mode.ValueKind == JsonValueKind.Null)
+        {
+            Require(!inputs.TryGetProperty("BackwardManifestSha256", out var manifest) ||
+                manifest.GetString() != SerialManifest, "Serial kernels require an explicit execution mode.");
+            return false;
+        }
+        Require(mode.ValueKind == JsonValueKind.String && mode.GetString() == "serial-fp32-v1" &&
+            Number(plan, "SchemaVersion") == 5 && Text(inputs, "BackwardManifestSha256") == SerialManifest,
+            "Unexpected execution mode, schema or serial FP32 manifest.");
+        return true;
+    }
+
+    internal static void CheckSerialExecution()
+    {
+        using var legacy = JsonDocument.Parse("""{"SchemaVersion":5}""");
+        using var candidate = JsonDocument.Parse("""{"SchemaVersion":5,"ExecutionMode":"serial-fp32-v1"}""");
+        using var unknown = JsonDocument.Parse("""{"SchemaVersion":5,"ExecutionMode":"other"}""");
+        using var old = JsonDocument.Parse("""{"BackwardManifestSha256":"old"}""");
+        using var serial = JsonDocument.Parse($$"""{"BackwardManifestSha256":"{{SerialManifest}}"}""");
+        Require(!SerialExecution(legacy.RootElement, old.RootElement) &&
+            SerialExecution(candidate.RootElement, serial.RootElement), "Execution modes changed.");
+        static void Reject(JsonDocument plan, JsonDocument inputs)
+        {
+            try { _ = SerialExecution(plan.RootElement, inputs.RootElement); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidDataException("Incompatible serial execution accepted.");
+        }
+        Reject(candidate, old);
+        Reject(unknown, serial);
+        Reject(legacy, serial);
+    }
 
     // A checkpoint found in an interrupted stage can be checked against independently
     // pinned files, but never qualifies as a completed stage, a seed, or a prune target.
     internal static Position Verify(string stage, string planPath, string profilePath, string? expectedReportSha,
-        CancellationToken cancellation, bool prune = false, Isolated? isolated = null, Position? predecessor = null)
+        CancellationToken cancellation, bool prune = false, Isolated? isolated = null, Position? predecessor = null,
+        Func<bool>? allowSerialRetirement = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         budget.CancelAfter(TimeSpan.FromMinutes(10));
@@ -82,6 +127,12 @@ internal static partial class CheckpointVerifier
                 Number(profile, "PeakOwnedBytes") > 0 && Number(profile, "PeakOwnedBytes") <= Number(plan, "MaximumOwnedBytes"),
                 "Unexpected v5 profile or seed.");
         var inputs = profile.GetProperty("Inputs");
+        bool serial = SerialExecution(plan, inputs);
+        Require(predecessor is not { } previous || (previous.Serial != null) == serial,
+            "Execution mode changed between stages.");
+        Require(!prune || serial == (allowSerialRetirement != null),
+            "Retirement policy differs from the pinned execution mode.");
+        SerialEndpoint? endpoint = null;
         var manifest = Text(plan, "CorpusManifestSha256");
         var order = FormattableString.Invariant($"{algorithm}\n{Number(plan, "Seed")}\n{epochs}\n{records}\n{manifest}\n{Text(plan, "LengthReportSha256")}");
         Require(Text(inputs, "PlanSha256") == Digest(planBytes) && Text(inputs, "DataManifestSha256") == manifest &&
@@ -147,6 +198,9 @@ internal static partial class CheckpointVerifier
             using var cursorDocument = JsonDocument.Parse(cursorBytes, Strict);
             var cp = cpDocument.RootElement;
             var cursor = cursorDocument.RootElement;
+            if (serial && step == end)
+                endpoint = new(run, gpu, Text(plan, "TrainerSha256"), Digest(cursorBytes), cpSha,
+                    Text(cp, "WeightsSha256"), Text(cp, "MomentsSha256"));
             Require(Number(cp, "SchemaVersion") == 1 && Number(cursor, "SchemaVersion") == (version == 5 ? 2 : 1) &&
                 Text(cp, "RunId") == run && Text(cursor, "RunId") == run &&
                 Number(cp, "CompletedUpdates") == step && Number(cursor, "CompletedUpdates") == step &&
@@ -198,7 +252,10 @@ internal static partial class CheckpointVerifier
         foreach (var directory in directories) CheckEntries(directory, null, token);
         foreach (var (file, stamp) in identities)
             Require(Inspect(file, token) == stamp, "File replaced during independent readback.");
-        if (prune)
+        // Readback can take minutes. Recheck the serial series controls just
+        // before the first unlink, while this stage is still wholly intact.
+        bool retire = prune && (!serial || allowSerialRetirement!());
+        if (retire)
         {
             foreach (var directory in directories)
             {
@@ -212,7 +269,7 @@ internal static partial class CheckpointVerifier
                 Directory.Delete(directory, false);
             }
         }
-        return new Position(end, version == 5 ? predecessor?.Active : null);
+        return new Position(end, version == 5 ? predecessor?.Active : null, endpoint) { Retired = retire };
     }
 
     private static void CheckSources(JsonElement schedule, long within, long seed, long epoch, CancellationToken token)

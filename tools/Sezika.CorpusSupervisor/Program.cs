@@ -77,6 +77,8 @@ internal sealed class Series : IDisposable
     {
         using var timer = new CancellationTokenSource(2000);
         CheckpointVerifier.CheckBatch(timer.Token);
+        CheckpointVerifier.CheckSerialExecution();
+        CheckSerialDevelopment();
         var totalV5 = CheckpointVerifier.Updates(TrainRecords, 1, CheckpointVerifier.BatchSize(5));
         Need(totalV5 == 1_824_090 && CheckpointVerifier.Records(totalV5, TrainRecords, 8) == TrainRecords,
             "Full training denominator differs.");
@@ -89,12 +91,18 @@ internal sealed class Series : IDisposable
         Need(Bound(256, 1, TrainRecords) == 1 && Bound(totalV5, 8, totalV5) == 0 &&
             Bound(259, 65536, totalV5) == 3837 && Unhealthy(3, 90) &&
             Unhealthy(0, 31) && !Unhealthy(2, 40), "Safety boundaries differ.");
+        Need(CanRetire(true, true, 2) && !CanRetire(true, false, 2) && !CanRetire(true, true, 1) &&
+             CanRetire(false, false, 3) && !CanRetire(false, true, 2), "Retention policy changed.");
+        Console.WriteLine("PASS serial execution, development receipt and retention policy checks only");
         Console.WriteLine("PASS arithmetic, v5 accounting, head counter and guard checks only");
     }
 
     private static int Bound(long done, int width, long total) =>
         checked((int)Math.Min(total - done, width >= 4096 && done < 4096 ? 4096 - done : width));
     private static bool Unhealthy(int consecutive, long freeGiB) => consecutive >= 3 || freeGiB < 32;
+    private static bool CanRetire(bool serial, bool evaluated, int count) =>
+        serial ? evaluated && count > 1 : count > 2;
+    private bool RetirementWindow() => Remaining > 1200 && !Path.Exists(cancel) && !Path.Exists(stop);
     private static void Need(bool valid, string message) { if (!valid) throw new InvalidDataException(message); }
     private static string Hash(string path)
     {
@@ -211,14 +219,73 @@ internal sealed class Series : IDisposable
         return baseline;
     }
 
-    private void Evaluate(string stage, long done, JsonElement report, int version)
+    private static void RequireSerialDevelopment(JsonElement dev, JsonElement baseline, CheckpointVerifier.Position position)
     {
+        if (position.Serial is not { } endpoint) return;
+        double ce = dev.GetProperty("SourceMacroCrossEntropy").GetDouble();
+        Need(dev.GetProperty("Status").GetString() == "PASS_state_disjoint_development_GPU_forward_only" &&
+             dev.GetProperty("RunId").GetString() == endpoint.RunId &&
+             dev.GetProperty("Updates").GetInt64() == position.Updates &&
+             dev.GetProperty("GpuUuid").GetString() == endpoint.GpuUuid &&
+             dev.GetProperty("TrainerSha256").GetString() == endpoint.TrainerSha256 &&
+             dev.GetProperty("CursorSha256").GetString() == endpoint.CursorSha256 &&
+             dev.GetProperty("CheckpointSha256").GetString() == endpoint.CheckpointSha256 &&
+             dev.GetProperty("WeightsSha256").GetString() == endpoint.WeightsSha256 &&
+             dev.GetProperty("MomentsSha256").GetString() == endpoint.MomentsSha256 &&
+             JsonElement.DeepEquals(dev.GetProperty("Inputs"), baseline.GetProperty("Inputs")) &&
+             dev.GetProperty("EvaluatorSha256").GetString() == baseline.GetProperty("EvaluatorSha256").GetString() &&
+             dev.GetProperty("UnicodeAuditSha256").GetString() == baseline.GetProperty("UnicodeAuditSha256").GetString() &&
+             dev.GetProperty("StateOverlapFileSha256").GetString() == baseline.GetProperty("StateOverlapFileSha256").GetString(),
+             "Serial development identity differs from the verified stage or pinned evaluator.");
+        Need(dev.GetProperty("ProcessId").GetInt32() > 0 && double.IsFinite(ce) && ce >= 0 &&
+             dev.GetProperty("SampleSha256").GetString() is { Length: 64 } sample && sample.All(char.IsAsciiHexDigitLower) &&
+             sample == baseline.GetProperty("SampleSha256").GetString() &&
+             dev.GetProperty("OriginalForwards").GetInt32() == 544 && dev.GetProperty("RotatedForwards").GetInt32() == 321 &&
+             dev.GetProperty("ValidationPerSource").GetInt32() == 32 && dev.GetProperty("DevelopmentRecords").GetInt64() == 1_619_168 &&
+             dev.GetProperty("SampleRows").GetInt32() == 544 && dev.GetProperty("AdaptationUpdates").GetInt32() == 0 &&
+             !dev.GetProperty("Calibrated").GetBoolean() && !dev.GetProperty("QualityAccepted").GetBoolean(),
+             "Invalid serial development sample, process or assessment.");
+    }
+
+    private static void CheckSerialDevelopment()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"Status":"PASS_state_disjoint_development_GPU_forward_only","RunId":"trial","Updates":37,"GpuUuid":"gpu",
+             "TrainerSha256":"trainer","CursorSha256":"cursor","CheckpointSha256":"checkpoint",
+             "WeightsSha256":"weights","MomentsSha256":"moments","Inputs":{},"EvaluatorSha256":"clean",
+             "UnicodeAuditSha256":"audit","StateOverlapFileSha256":"overlap","SourceMacroCrossEntropy":1.0,
+             "SampleSha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+             "ProcessId":2,"OriginalForwards":544,"RotatedForwards":321,"ValidationPerSource":32,
+             "DevelopmentRecords":1619168,"SampleRows":544,"AdaptationUpdates":0,"Calibrated":false,"QualityAccepted":false}
+            """);
+        var receipt = doc.RootElement;
+        var endpoint = new CheckpointVerifier.SerialEndpoint("trial", "gpu", "trainer", "cursor", "checkpoint", "weights", "moments");
+        var position = new CheckpointVerifier.Position(37, null, endpoint);
+        RequireSerialDevelopment(receipt, receipt, position);
+        void Reject(CheckpointVerifier.Position changed)
+        {
+            try { RequireSerialDevelopment(receipt, receipt, changed); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidDataException("A serial development receipt from a different stage was accepted.");
+        }
+        Reject(position with { Updates = 38 });
+        Reject(position with { Serial = endpoint with { CursorSha256 = "different" } });
+        Reject(position with { Serial = endpoint with { MomentsSha256 = "different" } });
+        Reject(position with { Serial = endpoint with { TrainerSha256 = "different" } });
+        Reject(position with { Serial = endpoint with { GpuUuid = "different" } });
+        Reject(position with { Serial = endpoint with { RunId = "other" } });
+    }
+
+    private void Evaluate(string stage, CheckpointVerifier.Position position, JsonElement report, int version)
+    {
+        long done = position.Updates;
         var baseline = Baseline(version);
         var dest = Path.Combine(stage, "development.json");
         var cursor = report.GetProperty("CursorReceiptSha256").GetString()!;
         var pid = Execute(1200, "evaluate", plan, planHash, trainer, Path.Combine(stage, $"checkpoint-{done:D10}"),
                           cursor, Path.Combine(root, "unicode.json"), auditHash, dest);
         var dev = Read(dest);
+        RequireSerialDevelopment(dev, baseline, position);
         var ce = dev.GetProperty("SourceMacroCrossEntropy").GetDouble();
         Need(dev.GetProperty("SampleSha256").GetString() == baseline.GetProperty("SampleSha256").GetString() &&
              dev.GetProperty("CursorSha256").GetString() == cursor && dev.GetProperty("ProcessId").GetInt32() == pid &&
@@ -237,7 +304,11 @@ internal sealed class Series : IDisposable
         long total = CheckpointVerifier.Updates(TrainRecords, 1, batch);
         var position = CheckpointVerifier.Verify(seed, plan, profile, reportHash, deadline.Token);
         var done = position.Updates;
-        if (version == 5 && done < total) _ = Baseline(version);
+        if (version == 5 && done < total)
+        {
+            var baseline = Baseline(version);
+            RequireSerialDevelopment(baseline, baseline, position);
+        }
         var previous = seed;
         Directory.CreateDirectory(series);
         using var ledger = new StreamWriter(new FileStream(Path.Combine(series, "verified.tsv"), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
@@ -264,14 +335,28 @@ internal sealed class Series : IDisposable
             ledger.WriteLine($"{DateTime.UtcNow:O}\t{done}\t{stage}\t{sha}\t{report.GetProperty("CursorReceiptSha256").GetString()}");
             Console.WriteLine($"verified={done}/{total} records={CheckpointVerifier.Records(done, TrainRecords, batch)}/{TrainRecords} stage={stage} report={sha} seconds_left={Remaining}");
             previous = stage;
-            keep.Enqueue((stage, sha));
+            bool evaluated = false;
             if (done < total && Remaining > 1800 && !Path.Exists(cancel) && !Path.Exists(stop))
-                Evaluate(stage, done, report, version);
-            if (keep.Count > 2 && Remaining > 1200 && !Path.Exists(cancel) && !Path.Exists(stop))
             {
-                var retired = keep.Dequeue();
-                CheckpointVerifier.Verify(retired.Stage, plan, profile, retired.Report, deadline.Token, true);
-                Console.WriteLine($"retired={retired.Stage} report={retired.Report}");
+                Evaluate(stage, position, report, version);
+                evaluated = true;
+            }
+            // Only this series owns these stages. Never retire the external seed.
+            // With serial execution, an unevaluated stage cannot replace or retire
+            // the most recent independently evaluated rollback point.
+            bool serial = position.Serial != null;
+            if (!serial || evaluated) keep.Enqueue((stage, sha));
+            if (CanRetire(serial, evaluated, keep.Count) && RetirementWindow())
+            {
+                var prior = keep.Peek();
+                var result = CheckpointVerifier.Verify(prior.Stage, plan, profile, prior.Report, deadline.Token,
+                    prune: true, allowSerialRetirement: serial ? RetirementWindow : null);
+                if (result.Retired)
+                {
+                    keep.Dequeue();
+                    Console.WriteLine($"retired={prior.Stage} report={prior.Report}");
+                }
+                else Console.WriteLine($"retirement_skipped={prior.Stage} controls_or_deadline_changed=true");
             }
         }
         if (done == total && Remaining > 1500 && !Path.Exists(stop) && !Path.Exists(cancel))

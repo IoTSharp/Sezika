@@ -1,21 +1,21 @@
 using System.Globalization;
+using static SeriesBinding;
 
 internal sealed record Sample(long Update, double Loss, int Tokens, double Seconds);
 internal sealed record Snapshot(string State, DateTimeOffset UpdatedUtc, long Updates, long Saved, long Verified,
     long StageStart, long StageEnd, int Stage, double? Rate, int? HealthMs, long? FreeGiB, Sample[] Recent);
 
-// The running series has a verified 64-step seed outside full/verified.tsv. Only the
+// The running series has a verified seed outside its own verified.tsv. Only the
 // ledger can advance Verified. Neither the hash progress nor the retirement of old
 // checkpoints constitutes a new save. No paths, argv or input text leave this reader.
 internal static class Progress
 {
-    private const long Total = 1_824_090, Seed = 64;
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
-    private static long Target(long start) => start < 4096 ? 4096 : Math.Min(Total, start + 16_384);
 
     internal static Snapshot Parse(string log, string ledger, DateTimeOffset logUtc, DateTimeOffset now,
-        CancellationToken token)
+        CancellationToken token, SeriesBinding? binding = null)
     {
+        var series = binding ?? Original;
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(token);
         timer.CancelAfter(TimeSpan.FromSeconds(2));
         var ct = timer.Token;
@@ -24,13 +24,13 @@ internal static class Progress
         try
         {
             Require(log.Length <= 2 * 1024 * 1024 && ledger.Length <= 1024 * 1024);
-            long prior = Seed, verified = Seed;
+            long prior = series.SeedStep, verified = series.SeedStep;
             int accepted = 0;
             DateTimeOffset lastReceipt = default;
             foreach (string line in Lines(ledger, 1024, ct))
             {
                 var row = line.Split('\t');
-                Require(row.Length == 5 && row[2].EndsWith($"/full/stage-{accepted + 1:D4}", StringComparison.Ordinal)
+                Require(row.Length == 5 && row[2] == series.Stage(accepted + 1)
                     && Digest(row[3]) && Digest(row[4]));
                 var utc = Utc(row[0]);
                 long step = Integer(row[1]);
@@ -43,7 +43,7 @@ internal static class Progress
 
             long updates = verified, saved = verified, start = prior;
             int stage = Math.Max(1, accepted);
-            long end = accepted == 0 ? Target(Seed) : verified;
+            long end = accepted == 0 ? Target(series.SeedStep) : verified;
             string state = accepted == 0 ? "unavailable" : "verifying";
             int? health = null;
             long? free = null;
@@ -80,20 +80,20 @@ internal static class Progress
                 {
                     if (line.Contains(" argv=train-corpus ", StringComparison.Ordinal) &&
                         line.Contains($"/checkpoint-{verified:D10} --stage-updates {Target(verified) - verified} ", StringComparison.Ordinal) &&
-                        line.Contains($"/full/stage-{accepted + 1:D4} --timeout-seconds ", StringComparison.Ordinal))
+                        line.Contains($" {series.Stage(accepted + 1)} --timeout-seconds ", StringComparison.Ordinal))
                     {
                         Begin();
                         state = "starting";
                     }
                     else if (line.Contains(" argv=evaluate ", StringComparison.Ordinal) &&
-                        line.Contains($"/full/stage-{accepted:D4}/checkpoint-{verified:D10} ", StringComparison.Ordinal))
+                        line.Contains($" {series.Stage(accepted)}/checkpoint-{verified:D10} ", StringComparison.Ordinal))
                         state = "evaluating";
                     else if (line.Contains(" argv=validate-corpus ", StringComparison.Ordinal) && verified == Total)
                         state = "verifying";
                 }
                 else if (line.StartsWith("train-corpus updates=", StringComparison.Ordinal))
                 {
-                    var (sample, bound) = Training(line);
+                    var (sample, bound) = Training(line, series.SeedStep);
                     if (sample.Update <= prior) continue;
                     // A large log may have lost its process-start line. Use the ledger
                     // boundary, never the first observed sample, to recover the stage.
@@ -173,14 +173,14 @@ internal static class Progress
         }
     }
 
-    private static (Sample Sample, long End) Training(string line)
+    private static (Sample Sample, long End) Training(string line, long seed)
     {
         var fields = line.Split(',');
         Require(fields.Length == 7);
         var progress = Value(fields[0], "train-corpus updates=").Split('/');
         Require(progress.Length == 2 && Integer(progress[1]) == Total);
         long update = Integer(progress[0]), end = Integer(Value(fields[1], "phase_end="));
-        Require(update > Seed && update <= end && end <= Total &&
+        Require(update > seed && update <= end && end <= Total &&
             Integer(Value(fields[2], "epoch=")) == (update == Total ? 1 : 0) &&
             Integer(Value(fields[3], "records=")) == update * 8);
         long tokens = Integer(Value(fields[4], "tokens="));

@@ -16,7 +16,13 @@ internal static partial class CorpusWorkflow
     internal const string WeightedSchedule="source_balanced_v4";
     internal const string BatchSchedule="source_balanced_v5";
     private const string BalancedOrder=";first=one_per_nonempty_source;then=residual_midpoints;ties=sha256(seed,epoch,source);within_source=manifest_shard_row_order;train_only;no_oversampling;json-unicode-v1;lr=min(1,sqrt(100000/source_total))";
-    internal static string Algorithm(CorpusRunPlan plan) => (plan.SchemaVersion,plan.Schedule) switch
+    internal static string Algorithm(CorpusRunPlan plan)
+    {
+        // The evaluator also admits plans here without invoking the training CLI.
+        _ = UsesSerialExecution(plan);
+        return ScheduleIdentity(plan);
+    }
+    private static string ScheduleIdentity(CorpusRunPlan plan) => (plan.SchemaVersion,plan.Schedule) switch
     {
         (1,null) => ScheduleAlgorithm,
         (2,ProportionalSchedule) => ProportionalSchedule+";priority=(2*accepted+1)/source_total;ties=sha256(seed,epoch,source);within_source=manifest_shard_row_order;train_only;no_oversampling",
@@ -184,7 +190,7 @@ internal static partial class CorpusWorkflow
     private static InputIdentity Identity(CorpusRunPlan p,string planSha,Corpus corpus,string encoderSha,string tokenizerSha)=>new(planSha,corpus.ManifestSha256,
         Data.Hash(corpus.ManifestSha256+"\n"+p.CorpusBindingsSha256+"\n"+corpus.ExclusionsSha256+"\n"+p.LengthReportSha256),encoderSha,tokenizerSha,
         Data.Hash(Algorithm(p)+"\n"+p.Seed.ToString(CultureInfo.InvariantCulture)+"\n"+p.Epochs.ToString(CultureInfo.InvariantCulture)+"\n"+p.TrainRecords.ToString(CultureInfo.InvariantCulture)+"\n"+corpus.ManifestSha256+
-            (p.Schedule is null?"":"\n"+p.LengthReportSha256)),CudaFullEncoderTrainer.BackwardManifestSha256);
+            (p.Schedule is null?"":"\n"+p.LengthReportSha256)),ExecutionManifest(p));
 
     private static string GpuUuid(CorpusRunPlan plan,string? stageGpuUuid)
     {
@@ -237,7 +243,7 @@ internal static partial class CorpusWorkflow
     }
     internal static bool CheckpointDue(long completed,long bound,int interval)=>completed%interval==0||completed==bound;
 
-    internal static void Run(string command,string planPath,string output,string? profilePath,string? resume,long stageUpdates,RunBudget budget,string? stageGpuUuid=null,bool resident=false,string? stopFile=null,int? checkpointEvery=null)
+    internal static void Run(string command,string planPath,string output,string? profilePath,string? resume,long stageUpdates,RunBudget budget,string? stageGpuUuid=null,bool resident=false,string? stopFile=null,int? checkpointEvery=null,SerialParent? parent=null)
     {
         if(command is not("profile-corpus" or "train-corpus"))throw new ArgumentException("Unknown corpus workflow.");
         if(command=="profile-corpus"&&(resident||stopFile is not null))throw new ArgumentException("Safe-stop/resident options apply only to training.");
@@ -259,7 +265,18 @@ internal static partial class CorpusWorkflow
             throw new InvalidDataException("Reprofile a new plan for another GPU.");
         if(Directory.Exists(output)||File.Exists(output))throw new IOException("Output exists; preserve it.");
         using var model=IndependentModelLoader.Load(p.BaseModelRoot,new(){Kernel=EncoderKernelMode.Scalar},budget.Token);
-        var identity=Identity(p,planSha,corpus,model.EncoderSha256,model.TokenizerSha256);var initial=Resume(resume,p,identity,budget);
+        var identity=Identity(p,planSha,corpus,model.EncoderSha256,model.TokenizerSha256);
+        var sourcePlan = p;
+        var sourceIdentity = identity;
+        SerialLineage? lineage = null;
+        if (parent is not null)
+        {
+            if (command != "train-corpus" || resume == null || stageUpdates is < 1 or > 64 || stopFile == null)
+                throw new InvalidDataException("Require a bounded serial handoff.");
+            (sourcePlan,sourceIdentity,lineage) = AdmitParent(parent,resume,p,identity,budget);
+        }
+        var initial=Resume(resume,sourcePlan,sourceIdentity,budget);
+        if (lineage != null && initial != lineage.Updates) throw new InvalidDataException("Parent step changed.");
         if(command=="profile-corpus"&&resume is not null)throw new InvalidDataException("Profile starts from fixed base and zero head.");
         if(command=="train-corpus"&&(stageUpdates<1||stageUpdates>MaximumUpdates||stageUpdates>global-initial))throw new InvalidDataException("Explicit stage update count must fit remaining fixed global plan.");
         CorpusProfileReceipt? profile=null;double saveReserve=0;
@@ -293,9 +310,9 @@ internal static partial class CorpusWorkflow
         if(profile is not null)GpuAdmission.RequireProfile(profilePath!,p,profile,device.Info,budget);
         var profileMaximumTokens=GpuAdmission.ProfileMaximumTokens(device.Info,p.MaximumTokens,lengths.LongestTokens);
         Directory.CreateDirectory(output);double loss=0,maxStep=0;var syntheticPadded=false;string? checkpointPath=null,cursorPath=null,stopReason=null;var bound=command=="profile-corpus"?3:initial+stageUpdates;
-        using(var trainer=new CudaFullEncoderTrainer(device,model.Encoder.Config,model.Encoder.Weights,maximumOwnedBytes:p.MaximumOwnedBytes,cancellationToken:budget.Token))
+        using(var trainer=TrainingDevice(p,device,model,budget))
         {
-            if(resume is not null)Assets.Restore(resume,storage,identity,trainer,budget,savedSchedule?.Heads);
+            if(resume is not null)Assets.Restore(resume,StoragePlan(sourcePlan),sourceIdentity,trainer,budget,savedSchedule?.Heads);
             if(trainer.CompletedUpdates!=initial || (batched && resume!=null && trainer.CompletedHeadUpdates!=savedSchedule?.Heads))throw new InvalidDataException("Restored AdamW cursor differs.");
             // Host wall time, including synchronization already performed by these calls.
             // No extra device fences. Preserve the existing progress and receipt formats.
@@ -377,6 +394,7 @@ internal static partial class CorpusWorkflow
                     stageExamples++;
                 }
                 backwardSeconds+=timer.Elapsed.TotalSeconds;
+                RequireGradientManifest(result,identity.BackwardManifestSha256);
                 if(command=="profile-corpus"&&step==1)
                 {
                     var gradient=trainer.ReadParameter("model.layers.0.attn.Wqkv.weight",true);
@@ -415,7 +433,7 @@ internal static partial class CorpusWorkflow
                 Console.WriteLine(FormattableString.Invariant($"training timing records={stream.Completed-RecordsAt(p,initial)},updates={trainer.CompletedUpdates-initial},examples={stageExamples},token_count={trainTokens},setup_s={setupSeconds:F6},input_s={inputSeconds:F6},forward_backward_s={backwardSeconds:F6},adamw_s={optimizerSeconds:F6},saves={savesCompleted},save_s={saveSeconds:F6},through_last_save_s={phaseSeconds:F6},tokens_per_s={trainTokens/phaseSeconds:F3}"));
                 using var process=Process.GetCurrentProcess();var complete=trainer.CompletedUpdates==global;
                 var receipt=new CorpusStageReceipt(complete?"PASS_all_requested_corpus_epochs_GPU_saved_only":stopReason is null?"PASS_bounded_corpus_GPU_phase_saved_only":"PARTIAL_safe_boundary_checkpoint_saved",p.RunId,identity,device.Info.Uuid,Environment.ProcessId,process.StartTime.ToUniversalTime(),initial,trainer.CompletedUpdates,stageUpdates,global,stream.Completed/p.TrainRecords,stream.Completed%p.TrainRecords,trainer.CompletedUpdates==initial?0:loss/(trainer.CompletedUpdates-initial),watch.Elapsed.TotalSeconds,device.GetMemorySnapshot().PeakOwnedBytes,Data.FileHash(checkpointPath,budget),Data.FileHash(cursorPath,budget),complete,false,false){StopReason=stopReason};
-                receipt=receipt with{CheckpointEvery=interval,StageBySource=counters};
+                receipt=receipt with{CheckpointEvery=interval,StageBySource=counters,SerialParent=lineage};
                 if(batched)
                 {
                     receipt=receipt with{CompletedRecords=stream.Completed,StageExamples=stageExamples,StageTokens=trainTokens,Heads=trainer.CompletedHeadUpdates};

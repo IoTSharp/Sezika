@@ -3,6 +3,41 @@ using System.Text;
 
 internal static class ProgressChecks
 {
+    // Parser-only fixtures. Nothing is written to a run directory or published.
+    internal static void CheckTransition(SeriesBinding binding, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        binding.Validate();
+        long seed = binding.SeedStep;
+        long target = SeriesBinding.Target(seed);
+        var now = new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero);
+        string Receipt(string path) => FormattableString.Invariant(
+            $"2026-12-18T23:59:59Z\t{target}\t{path}\t{binding.PlanSha}\t{binding.BaselineSha}\n");
+        static string Line(long step, long end) => FormattableString.Invariant(
+            $"train-corpus updates={step}/1824090,phase_end={end},epoch={(step == SeriesBinding.Total ? 1 : 0)},records={step * 8},tokens=64,loss=0.25,elapsed=3s\n");
+        Snapshot Parse(string text, string ledger = "") => Progress.Parse(text, ledger, now, now, token, binding);
+        var launch = FormattableString.Invariant(
+            $"parent=1 child=2 argv=train-corpus --resume /seed/checkpoint-{seed:D10} --stage-updates {target - seed} --output {binding.Stage(1)} --timeout-seconds 21600\n");
+        string ledger = Receipt(binding.Stage(1));
+        var starting = Parse(launch);
+        var first = Parse(Line(seed + 1, target));
+        var verified = Parse(Line(target, target), ledger);
+        if (starting.State != "starting" || starting.Verified != seed || first.Updates != seed + 1 ||
+            first.Saved != seed || first.Verified != seed || first.StageStart != seed || first.StageEnd != target ||
+            verified.Verified != target || verified.Stage != 1 || verified.StageStart != seed ||
+            Parse(Line(seed, target)).State != "unavailable" ||
+            Parse(Line(target, target), Receipt("/wrong" + binding.Stage(1))).State != "unavailable" ||
+            Parse(Line(target, target), Receipt(binding.Stage(2))).State != "unavailable")
+            throw new InvalidDataException("Continuation progress identity differs.");
+        if (target < SeriesBinding.Total)
+        {
+            var next = Parse(Line(target + 1, SeriesBinding.Target(target)), ledger);
+            if (next.Stage != 2 || next.StageStart != target || next.Verified != target || next.Updates != target + 1)
+                throw new InvalidDataException("Second continuation stage differs.");
+        }
+        Console.WriteLine($"PASS parser-only transition seed={seed} end={target}");
+    }
+
     internal static void Run(CancellationToken token)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -92,5 +127,25 @@ internal static class ProgressChecks
         Check(Parse(final + "validated=1824090 quality_accepted=false calibrated=false\n", receipts.ToString()) is
             { State: "completed", Stage: 113, Updates: 1_824_090, Verified: 1_824_090, Rate: null });
         Console.WriteLine($"PASS {count} bounded parser checks only.");
+
+        var migrated = SeriesBinding.Original with { SeedStep = 52_513, Series = "/root/trial/full" };
+        CheckTransition(migrated, ct);
+        CheckTransition(migrated with { SeedStep = 1_824_089, Series = "/root/trial/rollback-2",
+            LogFile = "rollback-2.log", BaselineFile = "rollback-2.json" }, ct);
+        void RejectBinding(SeriesBinding value)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { value.Validate(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidDataException("Unexpected continuation identity accepted.");
+        }
+        RejectBinding(migrated with { SeedStep = 0 });
+        RejectBinding(migrated with { SeedStep = SeriesBinding.Total });
+        RejectBinding(migrated with { Series = "/root/trial/../full" });
+        RejectBinding(migrated with { LogFile = "../old.log" });
+        RejectBinding(migrated with { BaselineFile = "/root/old.json" });
+        RejectBinding(migrated with { PlanSha = "0" });
+        RejectBinding(migrated with { BaselineSha = new string('X', 64) });
+        Console.WriteLine("PASS continuation bounds and file names.");
     }
 }

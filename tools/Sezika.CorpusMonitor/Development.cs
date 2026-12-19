@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 internal sealed record Quality(long Step, int Hits, int PositiveHits, int NegativeHits, int RotationChanges,
@@ -10,30 +9,13 @@ internal sealed record Quality(long Step, int Hits, int PositiveHits, int Negati
 // precede its evaluation by several minutes. Never infer a metric from that stage.
 internal static class Development
 {
-    private const string Baseline = "bafc682005c1f58402554f296f8ad5ee532d543a56a8c215c3a8cc668c762415";
-    private const string Plan = "5825ac4360207ff5eb7a21211e6dfeee5b19942b55acede72a63721d72719913";
     private const string Sample = "a1c1391499db234deeb8582e345d3c2529eb244d0be28f91c30de5e3797e0447";
     private const string SnliSample = "318700fe41b223ab377a8670588cdc597e3dbdaef046cd17dda777743a9f0253";
-    private const string Series = "/root/sezika-experiments/general-v5-20261218-01a28829/full/";
-    private const long Total = 1_824_090;
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
 
     private static void Require(bool valid)
     {
         if (!valid) throw new InvalidDataException();
-    }
-
-    private static JsonDocument Read(string path, string digest, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        Require((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0);
-        using var stream = File.OpenRead(path);
-        Require(stream.Length is > 0 and <= 131072);
-        var data = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(data);
-        Require(stream.Length == data.Length && Convert.ToHexStringLower(SHA256.HashData(data)) == digest);
-        token.ThrowIfCancellationRequested();
-        return JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 16 });
     }
 
     private static int Count(JsonElement row, string key, int max)
@@ -50,11 +32,11 @@ internal static class Development
         return value;
     }
 
-    private static Quality Project(JsonElement report, JsonElement baseline, long step, CancellationToken token)
+    internal static Quality Project(JsonElement report, JsonElement baseline, long step, SeriesBinding binding, CancellationToken token)
     {
-        Require(report.GetProperty("RunId").GetString() == "general-17-v5-20261218-01a28829" &&
+        Require(report.GetProperty("RunId").GetString() == binding.RunId &&
             report.GetProperty("Status").GetString() == "PASS_state_disjoint_development_GPU_forward_only" &&
-            report.GetProperty("Inputs").GetProperty("PlanSha256").GetString() == Plan &&
+            report.GetProperty("Inputs").GetProperty("PlanSha256").GetString() == binding.PlanSha &&
             report.GetProperty("SampleSha256").GetString() == Sample && report.GetProperty("Updates").GetInt64() == step &&
             !report.GetProperty("QualityAccepted").GetBoolean() && !report.GetProperty("Calibrated").GetBoolean() &&
             report.GetProperty("AdaptationUpdates").GetInt32() == 0 && report.GetProperty("SampleRows").GetInt32() == 544 &&
@@ -145,8 +127,10 @@ internal static class Development
         return new(step, hits, tp, tn, changes, macro, snliHits, fixedPosition, wrong, contradictions, massive, massiveLoss);
     }
 
-    internal static Quality? Latest(string root, string log, string ledger, CancellationToken token)
+    internal static Quality? Latest(string root, string log, string ledger, CancellationToken token,
+        SeriesBinding? binding = null)
     {
+        var series = binding ?? SeriesBinding.Original;
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(token);
         timer.CancelAfter(TimeSpan.FromSeconds(2));
         var ct = timer.Token;
@@ -161,9 +145,9 @@ internal static class Development
             int complete = ledger.LastIndexOf('\n') + 1;
             if (complete > 0 && !hasReceipt) return null; // Last evaluation outside the monitored tail.
             Require((File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0);
-            using var seed = Read(Path.Combine(root, "clean-v5.json"), Baseline, ct);
+            var seed = SeriesBinding.Read(Path.Combine(root, series.BaselineFile), 131072, series.BaselineSha, ct);
             if (complete == 0)
-                return hasReceipt ? null : Project(seed.RootElement, seed.RootElement, 64, ct);
+                return hasReceipt ? null : Project(seed, seed, series.SeedStep, series, ct);
 
             int newline = log.IndexOf('\n', start);
             Require(newline > start && newline - start <= 256);
@@ -174,7 +158,7 @@ internal static class Development
             double ce = double.Parse(receipt[1].AsSpan("source_macro_ce=".Length), NumberStyles.Float, Culture);
             string[] entries = ledger[..complete].Split('\n', 1026);
             Require(entries.Length is >= 2 and <= 1025);
-            long previous = 64;
+            long previous = series.SeedStep;
             int match = 0;
             string? cursor = null;
             for (int i = 1; i < entries.Length; i++)
@@ -183,23 +167,23 @@ internal static class Development
                 string line = entries[i - 1].TrimEnd('\r');
                 Require(line.Length is > 0 and <= 512);
                 var fields = line.Split('\t');
-                Require(fields.Length == 5 && fields[2] == Series + FormattableString.Invariant($"stage-{i:D4}") &&
+                Require(fields.Length == 5 && fields[2] == series.Stage(i) &&
                     fields[3].Length == 64 && fields[3].All(char.IsAsciiHexDigit) &&
                     fields[4].Length == 64 && fields[4].All(char.IsAsciiHexDigit));
                 long done = long.Parse(fields[1], NumberStyles.None, Culture);
-                Require(done > previous && done <= (previous < 4096 ? 4096 : Math.Min(Total, previous + 16_384)));
+                Require(done > previous && done <= SeriesBinding.Target(previous));
                 previous = done;
                 if (step == done) { match = i; cursor = fields[4]; }
             }
             // A new ledger entry can arrive before its evaluation is complete.
             Require(match > 0 && match >= entries.Length - 2);
-            string full = Path.Combine(root, "full");
+            string full = Path.Combine(root, series.Name);
             string stage = Path.Combine(full, FormattableString.Invariant($"stage-{match:D4}"));
             Require((File.GetAttributes(full) & FileAttributes.ReparsePoint) == 0 &&
                 (File.GetAttributes(stage) & FileAttributes.ReparsePoint) == 0);
-            using var evaluation = Read(Path.Combine(stage, "development.json"), receipt[2][4..], ct);
-            Require(evaluation.RootElement.GetProperty("CursorSha256").GetString() == cursor);
-            var quality = Project(evaluation.RootElement, seed.RootElement, step, ct);
+            var evaluation = SeriesBinding.Read(Path.Combine(stage, "development.json"), 131072, receipt[2][4..], ct);
+            Require(evaluation.GetProperty("CursorSha256").GetString() == cursor);
+            var quality = Project(evaluation, seed, step, series, ct);
             Require(quality.CrossEntropy == ce);
             return quality;
         }

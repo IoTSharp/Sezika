@@ -14,6 +14,7 @@ internal sealed record CorpusRunPlan(
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? Schedule {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? TrainerSha256 {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? SequenceEncoding {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? ExecutionMode {get;init;}
 }
 internal sealed record CorpusLengthFailure(string RecordId,string Source,string Split,string Failure);
 internal sealed record CorpusLengthReceipt(
@@ -56,6 +57,7 @@ internal sealed record CorpusStageReceipt(
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long CompletedRecords {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageExamples {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageTokens {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public SerialLineage? SerialParent {get;init;}
 }
 internal sealed record SourceTiming(int Rows,long Tokens,double ComputeSeconds,float RateScale)
 {
