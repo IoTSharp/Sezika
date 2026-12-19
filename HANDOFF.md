@@ -1,3 +1,13 @@
+# 2026-12-19 GPU 真实批次与断点恢复
+
+先读[本地实测和核验入口](docs/evidence/gpu-v5-replay-2026-12-19.md)。本机私有根 `.artifacts/gpu-phase2-01a28a46/`，最终版本用 baseline、ordered、ordered-resume、batched、batched-resume，长输入用 long-one、long-two。早期 resume64 失败记录只供溯源。两套第 32 步断点保存在 ordered/checkpoint 和 batched/checkpoint，禁止混用。优先验证原顺序候选，合批轨迹有差异。
+
+本轮只读核到福海 verified.tsv 第 36,864 步，第四阶段目标 53,248，原训练器及计划 SHA 与启动时相同。实际进度重新读现场。RTX 4090 同时承载业务和 v5，此次没有部署或启动远端候选。
+
+# 2026-12-19 本地 GPU 前反向研发
+
+[性能对照和复核入口](docs/evidence/gpu-encoder-performance-2026-12-19.md)使用独立诊断开关。本机回执在 `.artifacts/gpu-rd-01a28a46/`，重点核 `20261218-183830-336-control.stdout.log` 与 `20261218-184211-197-verify-kernel-performance.stdout.log`。保留 FP32 合批候选，FP16 输入试验的六处梯度均超过 FP32 容差。整网使用真实底座和合成输入，未在目标卡测整轮，未接入福海正在进行的实验。
+
 # 2026-12-19 福海 v5 已进入第三阶段
 
 先读[阶段结果与看板回退说明](docs/evidence/general17-v5-board-2026-12-19.md)。[实时看板](http://211.149.170.42:18080/sezika-training/)和[根路径](http://211.149.170.42:18080/)均为 v5。第二个常驻阶段验收到 20,480 步，下一目标 36,864。现场以 full.log、full/verified.tsv 和各阶段 development.json 的实时回读为准，注意滚动回收。不要重复启动任务。MASSIVE 0/32 与 BoolQ 负例 0/15 需继续跟踪。

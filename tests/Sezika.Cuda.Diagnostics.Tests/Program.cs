@@ -1,9 +1,13 @@
 using Sezika;
 using Sezika.Cuda;
 
-// Fixed-size fixtures only (at most 65 vector elements and one tiny encoder layer).
+// Bounded fixtures. Only explicit performance probes exercise longer synthetic sequences.
 // CUDA Driver calls cannot be interrupted in-flight; the caller should also enforce a process timeout.
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(
+    args.Length == 1 && args[0] is "--chunk-attention" or "--chunk-attention-tiny" ? 210 :
+    args.Length == 2 && args[0] is "--encoder-performance" or "--encoder-performance-tiny" ? 240 :
+    args.Length == 1 && args[0] is "--packed-encoder" or "--packed-encoder-tiny" ? 110 :
+    args.Length == 1 && args[0] is "--kernel-performance" or "--kernel-performance-tiny" ? 110 :
     args.Length == 1 && args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny" or "--active-heads" or "--active-heads-tiny" ? 110 :
     args.Length == 2 && args[0] is "--independent-training-aot" or "--independent-training-diagnostic" ? 100 :
     args.Length == 1 && args[0] is "--independent-workflow-tiny" or "--independent-workflow" or "--independent-export-tiny" or "--independent-export" or "--independent-cleanup" or "--independent-adoption" ? 90 : 30));
@@ -44,6 +48,42 @@ static bool ValidTime(double milliseconds) => double.IsFinite(milliseconds) && m
 
 try
 {
+    if (args.Length == 1 && args[0] is "--chunk-attention" or "--chunk-attention-tiny")
+    {
+        using var gpu = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.ChunkAttentionChecks.Run(gpu, Check, deadline.Token,
+            args[0].EndsWith("-tiny", StringComparison.Ordinal));
+        CheckNoResources(gpu, "chunked attention releases all resources");
+        Console.WriteLine($"Attention checks={passed} synthetic only");
+        return 0;
+    }
+    if (args.Length == 2 && args[0] is "--encoder-performance" or "--encoder-performance-tiny")
+    {
+        using var gpu = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.EncoderPerformanceChecks.Run(gpu, args[1], Check, deadline.Token,
+            args[0].EndsWith("-tiny", StringComparison.Ordinal));
+        CheckNoResources(gpu, "encoder performance checks release all resources");
+        Console.WriteLine($"Encoder checks={passed} quality=NOT_RUN updates=0");
+        return 0;
+    }
+    if (args.Length == 1 && args[0] is "--packed-encoder" or "--packed-encoder-tiny")
+    {
+        using var gpu = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.PackedEncoderChecks.Run(gpu, Check, deadline.Token,
+            args[0].EndsWith("-tiny", StringComparison.Ordinal));
+        CheckNoResources(gpu, "packed encoder releases all resources");
+        Console.WriteLine($"Packed encoder checks={passed} synthetic only");
+        return 0;
+    }
+    if (args.Length == 1 && args[0] is "--kernel-performance" or "--kernel-performance-tiny")
+    {
+        using var gpu = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.KernelPerformanceChecks.Run(gpu, Check, deadline.Token,
+            args[0].EndsWith("-tiny", StringComparison.Ordinal));
+        CheckNoResources(gpu, "kernel performance checks release all resources");
+        Console.WriteLine($"Kernel checks={passed} synthetic only");
+        return 0;
+    }
     if (args.Length == 1 && args[0] is "--active-heads" or "--active-heads-tiny" or "--active-heads-cpu")
     {
         global::Sezika.Cuda.Diagnostics.Tests.ActiveHeadChecks.ValidateClocks(Check);

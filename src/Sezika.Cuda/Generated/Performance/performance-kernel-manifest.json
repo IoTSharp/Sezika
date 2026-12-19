@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "compiler": "ILGPU 1.5.3",
+  "target": "sm_70",
+  "ptx_version": "7.0",
+  "source_sha256": "5467B21651322287DF7380055F3278E033EA4B6DD239D3351C599AF517BF72A6",
+  "kernels": [
+    {
+      "name": "RegisterLinear",
+      "entry": "Kernel_RegisterLinear",
+      "parameters": 7,
+      "block_x": 16,
+      "block_y": 16,
+      "sha256": "E188A18E82F26A72F637E9FF923936E969CC4C3AAF9D72D3934953A9155B8D22"
+    },
+    {
+      "name": "RegisterLinearHalf",
+      "entry": "Kernel_RegisterLinearHalf",
+      "parameters": 7,
+      "block_x": 16,
+      "block_y": 16,
+      "sha256": "787233F42BB00C34B49EDE47F742C2B227FB4146C6CE75C7ADC701252FE5796B"
+    },
+    {
+      "name": "SegmentRope",
+      "entry": "Kernel_SegmentRope",
+      "parameters": 8,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "341CD695DB088AC5B4A5021974B9CA59C3F140C7CA6F23DCF41CB0E18CD55475"
+    },
+    {
+      "name": "SegmentScores",
+      "entry": "Kernel_SegmentScores",
+      "parameters": 10,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "AAAAC686194098DF547793AB1A1823A0554E1F3D0894130C200DC71554428801"
+    },
+    {
+      "name": "SegmentContext",
+      "entry": "Kernel_SegmentContext",
+      "parameters": 11,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "EAE662C228E9D062C3023BC08F97864540C32786521751138E5A01CF105C95B7"
+    },
+    {
+      "name": "GlobalScoresTile",
+      "entry": "Kernel_GlobalScoresTile",
+      "parameters": 8,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "66CA3FB7445A0A928B763EE7AB958261892736D0106D94D4B6F869E9D0442D39"
+    },
+    {
+      "name": "GlobalContextTile",
+      "entry": "Kernel_GlobalContextTile",
+      "parameters": 8,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "14E408AAD8AA84249CE8DFF690275D6931BDD22902BBB81A7F7F887FD225A651"
+    },
+    {
+      "name": "PackedLoss",
+      "entry": "Kernel_PackedLoss",
+      "parameters": 10,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "39FEF581351A3067514A263B6CF7A07E24EDA1E8D547D80672EB74D464F2D270"
+    },
+    {
+      "name": "PackedInput",
+      "entry": "Kernel_PackedInput",
+      "parameters": 7,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "D11ED4BBE367FB10401E104C7C99752D18DD9099FEF2A92A423046280F04C9C0"
+    },
+    {
+      "name": "PackedWeight",
+      "entry": "Kernel_PackedWeight",
+      "parameters": 7,
+      "block_x": 256,
+      "block_y": 1,
+      "sha256": "755FC14E43FAE9D7A3F9B69A14849CF8B3AE658DC386CD00232A19E63844FA21"
+    }
+  ],
+  "actual_gpu_backward": "NOT_RUN"
+}

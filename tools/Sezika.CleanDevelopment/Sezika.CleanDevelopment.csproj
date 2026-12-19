@@ -8,8 +8,8 @@
     <ProjectReference Include="../../src/Sezika.Cuda/Sezika.Cuda.csproj" />
     <ProjectReference Include="../Sezika.Tooling/Sezika.Tooling.csproj" />
     <Compile Include="../Sezika.BiasInputs/BiasRows.cs" Link="BiasRows.cs" />
-    <!-- Compile the exact sampling, metric, checkpoint and CUDA admission paths.
-         No training CLI or runtime assembly loader is included. -->
+    <!-- Reuse the exact sampling, metric and checkpoint paths. The isolated
+         diagnostic commands never invoke the full-corpus training CLI. -->
     <Compile Include="../Sezika.RepositoryTrainer/*.cs"
              Exclude="../Sezika.RepositoryTrainer/Program.cs;../Sezika.RepositoryTrainer/UnicodeAuditAccess.cs"
              Link="Trainer/%(Filename)%(Extension)" />
