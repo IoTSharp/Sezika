@@ -1,3 +1,11 @@
+# 2026-12-19 福海已在原顺序 FP32 版本上接续全量训练
+
+先读[现场切换与核验记录](docs/evidence/gpu-serial-fuhai-2026-12-19.md)。当前根 `/root/sezika-experiments/serial-v5-20261219-01a28a46`，控制器 `sz-28a46-full.service`，启动 PID 3201088，首段训练 PID 3201156。按单元、出生时间、父链、实际程序 SHA 和 full.log 重新确认当前身份。先核 STOP/CANCEL、GPU 消费者、业务、磁盘、full/verified.tsv 与最新 development.json，不要重复启动。当前根内 driver 绑定独立 580.178.04 用户态库，不修改系统驱动。
+
+外部种子 seed 第 78,691 步。首个常驻阶段 full/stage-0001 目标 95,075，首次定期保存 78,848 仅做四文件独立核验。滚动保留最近已评阶段与当前阶段。看板的只读采集器沿用原服务，增加 60-serial.conf 及 /opt/sezika-serial-01a28a46/serial.json。新 profile、计划、基线、程序与旧身份不能混用。
+
+旧根第 78,627 步通过阶段验收，STOP 保留，原服务正常退出。另在新根 reference 目录保留按旧身份从同点执行至 78,691 的完整阶段。若回退，先确认新服务安全停止并独立核实可恢复位置。按旧版身份重新验证回退种子，另建系列，核实回退会舍弃的后续进度。不得原地覆盖原日志、断点、计划或删标记自动重启。
+
 # 2026-12-19 GPU 真实批次与断点恢复
 
 先读[本地实测和核验入口](docs/evidence/gpu-v5-replay-2026-12-19.md)。本机私有根 `.artifacts/gpu-phase2-01a28a46/`，最终版本用 baseline、ordered、ordered-resume、batched、batched-resume，长输入用 long-one、long-two。早期 resume64 失败记录只供溯源。两套第 32 步断点保存在 ordered/checkpoint 和 batched/checkpoint，禁止混用。优先验证原顺序候选，合批轨迹有差异。
