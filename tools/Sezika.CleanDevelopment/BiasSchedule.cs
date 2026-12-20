@@ -29,14 +29,34 @@ internal static class BiasSchedule
         "two" => 2,
         "four" => 4,
         "legacy24" => 24,
+        // BoolQ hard labels use BooleanClassWeight below. This arm keeps the
+        // existing soft-label source weighting unchanged.
+        "bool-balanced" => 1,
         _ => throw new InvalidDataException("Unknown arm or missing class mass.")
     };
+
+    // Equalize the total BoolQ loss mass while keeping the number of records
+    // and the combined BoolQ mass fixed. The constants are the pinned v5
+    // training denominator, not a value fitted on development labels.
+    internal static float BooleanClassWeight(TrainingRow row)
+    {
+        if (row.Source?.Dataset != BiasRows.BoolQ || row.Type != MarkerQuestionType.Boolean ||
+            row.Target is not ([0f, 1f] or [1f, 0f]))
+            throw new InvalidDataException("Expected a hard-label BoolQ training row.");
+        const float positives = 5330f;
+        const float negatives = 3184f;
+        return row.Target[1] == 1f
+            ? (positives + negatives) / (2f * positives)
+            : (positives + negatives) / (2f * negatives);
+    }
 
     private static (TrainingRow Row, float Weight) Prepare(TrainingRow row, Pool pool, float ratio, RunBudget budget, int seed)
     {
         budget.Check();
         if (row.Type == MarkerQuestionType.Choice)
             return (ChoicePermutation.Permute(row, seed, 0, budget), 1f);
+        if ((pool is Pool.Yes or Pool.No) && ratio != 1f)
+            return (row, ratio);
         if (pool is not (Pool.Civil or Pool.Emotions) || ratio == 1f) return (row, 1f);
         // Preserve soft targets. With the external factor Z, the gradient is Z*p - (t0/r,t1).
         float negative = row.Target[0] / ratio, positive = row.Target[1], z = negative + positive;
@@ -164,6 +184,8 @@ internal static class BiasSchedule
             }, StringComparer.Ordinal).ThenBy(row => row.RecordId, StringComparer.Ordinal).ToList();
             if (balanced && (Pool)i == Pool.Snli) groups[i] = InterleaveSnli(groups[i], seed, budget);
             ratios[i] = 1;
+            if (arm == "bool-balanced" && ((Pool)i is Pool.Yes or Pool.No))
+                ratios[i] = BooleanClassWeight(groups[i][0]);
             if ((Pool)i is Pool.Civil or Pool.Emotions)
             {
                 double negative = 0, positive = 0;
@@ -209,6 +231,16 @@ internal static class BiasSchedule
                 MathF.Abs(row.Target[1] * z - 0.25f) > 1e-6f || soft.Target[0] != 0.75f)
                 throw new InvalidDataException("Weighted gradient identity differs.");
         }
+        var yes = soft with { Source = new(BiasRows.BoolQ, "fixture", "fixture", Data.Hash("file"), "train", 1), Target = [0f, 1f] };
+        var no = yes with { RecordId = "no", Target = [1f, 0f] };
+        float yesWeight = BooleanClassWeight(yes), noWeight = BooleanClassWeight(no);
+        if (MathF.Abs(yesWeight * Counts[0] + noWeight * Counts[1] - (Counts[0] + Counts[1])) > 1e-3f ||
+            MathF.Abs(yesWeight * Counts[0] - noWeight * Counts[1]) > 1e-3f ||
+            MathF.Abs(yesWeight - 0.7986867f) > 1e-5f || MathF.Abs(noWeight - 1.3369975f) > 1e-5f)
+            throw new InvalidDataException("Boolean inverse-frequency mass differs.");
+        if (Prepare(yes, Pool.Yes, yesWeight, budget, 17).Weight != yesWeight ||
+            Prepare(no, Pool.No, noWeight, budget, 17).Weight != noWeight)
+            throw new InvalidDataException("Boolean class weight was not attached to the training row.");
         var example = soft with
         {
             Type = MarkerQuestionType.Choice,
@@ -260,6 +292,6 @@ internal static class BiasSchedule
             foreach (var pool in batch) counts[(int)pool]++;
         }
         if (batches != Full + 1 || !counts.SequenceEqual(Counts)) throw new InvalidDataException("v5 totals differ.");
-        Console.WriteLine("PASS v5 source quotas, paired BoolQ, 2216 full batches + 2 records, five soft weighting arms.");
+        Console.WriteLine("PASS v5 source quotas, paired BoolQ, 2216 full batches + 2 records, five soft weighting arms and BoolQ inverse-frequency weights.");
     }
 }

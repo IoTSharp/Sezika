@@ -166,6 +166,10 @@ internal sealed class CudaKernels : IDisposable
                 throw new ArgumentOutOfRangeException(nameof(count));
             return new(new CudaArrayView(checked(buffer.DevicePointer + (ulong)offset * sizeof(float)), count));
         }
+        // Both ILGPU views carry a device address and a count of 32-bit
+        // elements. The PTX parameter type determines how each word is read.
+        internal static KernelArg IntSlice(CudaDeviceBuffer buffer, int offset, int count) =>
+            FloatSlice(buffer, offset, count);
         internal static KernelArg Int(int value) => new(value);
         internal static KernelArg Float(float value) => new(value);
         internal unsafe void Write(byte* destination)

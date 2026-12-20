@@ -8,7 +8,8 @@ namespace Sezika.Cuda;
 // Only diagnostic assemblies can opt in. No public trainer or resume path
 // silently changes the frozen kernel set, arithmetic, or accumulation order.
 internal sealed record EncoderExperiment(int GroupSize = 8, ulong ExtraActivationBytes = 256UL * 1024 * 1024,
-    bool HalfInputs = false, int GlobalHeadChunk = 0, bool TrimLongWorkspace = false, int StageMomentsFrom = 0)
+    bool HalfInputs = false, int GlobalHeadChunk = 0, bool TrimLongWorkspace = false, int StageMomentsFrom = 0,
+    int ShortCacheRows = 0, bool OrderedGroups = false)
 {
     internal static readonly string Source = Combine(CudaEncoderBackwardKernels.SourceSha256, GeneratedPerformance.SourceSha256);
     internal static readonly string Manifest = Combine(CudaEncoderBackwardKernels.ManifestSha256, GeneratedPerformance.ManifestSha256);
@@ -23,6 +24,10 @@ public sealed partial class CudaFullEncoderTrainer
     internal long ReplayedLayers { get; private set; }
     internal long PhysicalGroups { get; private set; }
     internal long StagedMomentBytes { get; private set; }
+
+    // Contiguous token and per-example dictionary views. In the ordered path
+    // each parameter receives one add per example, on the same stream.
+    private readonly record struct ReductionSlice(int First, int Rows, int UniqueStart, int UniqueCount);
 
     // An isolated long-input probe can park the two largest optimizer tensors
     // in host memory. Neither tensor is read by reverse mode. Restore the exact
@@ -98,7 +103,7 @@ public sealed partial class CudaFullEncoderTrainer
             candidates += e.Markers.Length;
             active |= 1 << (int)e.Type;
         }
-        if (trial.GroupSize > 1)
+        if (trial.GroupSize > 1 && !trial.OrderedGroups)
             Array.Sort(samples, static (x,y) => x.Example.Ids.Length == y.Example.Ids.Length
                 ? x.Order.CompareTo(y.Order) : x.Example.Ids.Length.CompareTo(y.Example.Ids.Length));
 
@@ -114,6 +119,7 @@ public sealed partial class CudaFullEncoderTrainer
             ReleaseWorkspace();
         }
 
+        int groupRows = trial.OrderedGroups && trial.ShortCacheRows > 0 ? trial.ShortCacheRows : 2048;
         double loss = 0;
         for (int first = 0; first < samples.Length;)
         {
@@ -126,12 +132,14 @@ public sealed partial class CudaFullEncoderTrainer
             for (; end < samples.Length && end - first < trial.GroupSize; end++)
             {
                 int next = samples[end].Example.Ids.Length;
-                if (2 * next > 3 * shortest || rows + next > 2048) break;
-                long scores = (long)Config.HeadCount * (rows + next) * next;
+                int min = Math.Min(shortest, next), max = Math.Max(longest, next);
+                if (2 * max > 3 * min || rows + next > groupRows) break;
+                long scores = (long)Config.HeadCount * (rows + next) * max;
                 if (scores > int.MaxValue || Frame.Required(Config, rows + next, scores, true) > _maximumBytes - fixedBytes)
                     break;
                 rows += next;
-                longest = next;
+                shortest = min;
+                longest = max;
             }
             var f = Workspace(rows, longest);
             int count = end - first;
@@ -143,12 +151,24 @@ public sealed partial class CudaFullEncoderTrainer
             var targets = new float[32 * count];
             var meta = new int[2 * count];
             var scales = new float[count];
+            ReductionSlice[] slices = trial.OrderedGroups && count > 1 ? new ReductionSlice[count] : [];
+            int[]? orderedUnique = slices.Length == 0 ? null : new int[rows];
+            int uniqueCount = 0;
             int offset = 0;
             for (int b = 0; b < count; b++)
             {
                 CheckDeadline(token, watch, seconds);
                 var (example, weight, _) = samples[first + b];
                 example.Ids.CopyTo(ids, offset);
+                if (orderedUnique != null)
+                {
+                    // Repeated IDs within a sample share a work item. Repeated
+                    // IDs across samples require separate FP32 gradient adds.
+                    var local = example.Ids.Distinct().Order().ToArray();
+                    local.CopyTo(orderedUnique, uniqueCount);
+                    slices[b] = new(offset, example.Ids.Length, uniqueCount, local.Length);
+                    uniqueCount += local.Length;
+                }
                 example.Target.CopyTo(targets, 32 * b);
                 scales[b] = weight / samples.Length;
                 meta[2*b] = example.Markers.Length;
@@ -167,9 +187,10 @@ public sealed partial class CudaFullEncoderTrainer
                 }
                 offset = stop;
             }
-            var unique = ids.Distinct().Order().ToArray();
+            var unique = orderedUnique ?? ids.Distinct().Order().ToArray();
+            if (orderedUnique == null) uniqueCount = unique.Length;
             _device.CopyToDevice(f.Ids, ids);
-            _device.CopyToDevice(f.Unique, unique);
+            _device.CopyToDevice(f.Unique, unique.AsSpan(0, uniqueCount));
             _device.CopyToDevice(f.Bounds!, bounds);
             _device.CopyToDevice(f.MarkerByRow!, byRow);
             _device.CopyToDevice(f.Markers, markers);
@@ -190,7 +211,7 @@ public sealed partial class CudaFullEncoderTrainer
             _backward.Run(EncoderBackwardKernel.PackedWeight, 3 * h,
                 [K.View(f.Final), K.View(f.Markers), K.View(f.Metadata), K.View(f.Delta),
                  K.View(_head.Gradient), K.Int(count), K.Int(h)]);
-            Reverse(f, unique.Length, token, watch, seconds);
+            Reverse(f, uniqueCount, token, watch, seconds, slices);
 
             // A single blocking DtoH copy after all gradient writes. No mid-pass
             // loss readback or scale re-upload. Reject before allowing any update.

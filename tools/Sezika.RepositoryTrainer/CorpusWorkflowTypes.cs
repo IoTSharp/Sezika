@@ -15,6 +15,9 @@ internal sealed record CorpusRunPlan(
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? TrainerSha256 {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? SequenceEncoding {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? ExecutionMode {get;init;}
+    // SourceCommit is the checkout base. A working snapshot can contain uncommitted
+    // files, so pin the build-input manifest separately from the executable.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? SourceManifestSha256 {get;init;}
 }
 internal sealed record CorpusLengthFailure(string RecordId,string Source,string Split,string Failure);
 internal sealed record CorpusLengthReceipt(
@@ -37,6 +40,7 @@ internal sealed record CorpusProfileReceipt(
 {
     public double CheckpointSeconds {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public int BatchSize {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public bool OrderedTailProbe {get;init;}
 }
 internal sealed record CorpusCursorReceipt(
     int SchemaVersion,string RunId,InputIdentity Inputs,long CompletedUpdates,long Epoch,long WithinEpoch,
@@ -58,6 +62,7 @@ internal sealed record CorpusStageReceipt(
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageExamples {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public long StageTokens {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public SerialLineage? SerialParent {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? SourceTimingBasis {get;init;}
 }
 internal sealed record SourceTiming(int Rows,long Tokens,double ComputeSeconds,float RateScale)
 {

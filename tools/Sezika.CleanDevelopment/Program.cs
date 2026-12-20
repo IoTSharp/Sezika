@@ -3,6 +3,8 @@ using Sezika.RepositoryTrainer;
 
 try
 {
+    if (args.Length > 0 && args[0] == "civil-trial")
+        return CorpusWorkflow.CivilTrial(args);
     if (args.Length > 0 && args[0] == "encoder-trial")
         return CorpusWorkflow.EncoderTrial(args);
     if (args.Length > 0 && args[0] is "v5" or "v5-labels" or "v5-factors")

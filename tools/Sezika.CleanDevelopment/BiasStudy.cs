@@ -22,7 +22,7 @@ internal partial class StudyJson : JsonSerializerContext;
 
 internal static partial class CorpusWorkflow
 {
-    private enum Treatment { Reference, LowerBoolean, ExcludeComments, AddPairs, GroupedSync }
+    private enum Treatment { Reference, LowerBoolean, BooleanBalanced, ExcludeComments, AddPairs, GroupedSync }
 
     internal static void CheckStudyExposure(TrainingRow[] rows,(TrainingRow Row,float Weight)[] stream,RunBudget budget)
     {
@@ -33,17 +33,23 @@ internal static partial class CorpusWorkflow
             budget.Check();
             var standard=StudyBatch(Treatment.Reference,step,stream,pairs,budget);
             var lower=StudyBatch(Treatment.LowerBoolean,step,stream,pairs,budget);
+            var balanced=StudyBatch(Treatment.BooleanBalanced,step,stream,pairs,budget);
             var filtered=StudyBatch(Treatment.ExcludeComments,step,stream,pairs,budget);
             var extended=StudyBatch(Treatment.AddPairs,step,stream,pairs,budget);
             var kept=standard.Where(x=>x.Row.Type!=MarkerQuestionType.Boolean ||
                 x.Row.Source!.Dataset==BiasRows.BoolQ).ToArray();
             if(!standard.SequenceEqual(lower) || !standard.SequenceEqual(stream.AsSpan(8*step,8).ToArray()) ||
+                !balanced.Select(x=>x.Row).SequenceEqual(standard.Select(x=>x.Row)) ||
                 !filtered.Select(x=>x.Row).SequenceEqual(kept.Select(x=>x.Row)) ||
                 !extended.Take(8).Select(x=>x.Row).SequenceEqual(standard.Select(x=>x.Row)) ||
                 !extended.Skip(8).Select(x=>x.Row).SequenceEqual(pairs.Skip(extras).Take(step%4==0?2:0)))
                 throw new InvalidDataException("Study exposure or order differs.");
             static bool Same(float w,int count,float original)=>Math.Abs(w/count-original/8f)<1e-7f;
-            if(!filtered.Select((item,i)=>Same(item.Weight,filtered.Length,kept[i].Weight)).All(x=>x) ||
+            if(!balanced.Select((item,i) =>
+                    item.Row.Source?.Dataset == BiasRows.BoolQ
+                        ? Math.Abs(item.Weight / standard[i].Weight - BiasSchedule.BooleanClassWeight(item.Row)) < 1e-6f
+                        : Math.Abs(item.Weight - standard[i].Weight) < 1e-6f).All(x=>x) ||
+                !filtered.Select((item,i)=>Same(item.Weight,filtered.Length,kept[i].Weight)).All(x=>x) ||
                 !extended.Select((item,i)=>Same(item.Weight,extended.Length,i<8?standard[i].Weight:1f)).All(x=>x))
                 throw new InvalidDataException("Shared example gradient changed.");
             extras+=extended.Length-8;
@@ -85,7 +91,13 @@ internal static partial class CorpusWorkflow
         if(batch.Count is <6 or >10 || batch.Any(x=>x.Row.Split!="train") ||
             !batch.Any(x=>x.Row.Source!.Dataset==BiasRows.BoolQ))
             throw new InvalidDataException("Unexpected study batch.");
-        return batch.Select(x=>(x.Row,x.Weight*(batch.Count/8f))).ToArray();
+        return batch.Select(x =>
+        {
+            float weight = x.Weight;
+            if (arm == Treatment.BooleanBalanced && x.Row.Source?.Dataset == BiasRows.BoolQ)
+                weight *= BiasSchedule.BooleanClassWeight(x.Row);
+            return (x.Row, weight * (batch.Count / 8f));
+        }).ToArray();
     }
 
     private static void RunStudy(string mode,string output,string stop,InputIdentity inputs,string exe,
@@ -109,7 +121,7 @@ internal static partial class CorpusWorkflow
         }
         foreach(var item in pairs) _=Encode(item,false);
         Treatment[] arms=speed ? [Treatment.Reference,Treatment.GroupedSync,Treatment.GroupedSync,Treatment.Reference]
-            : [Treatment.Reference,Treatment.LowerBoolean,Treatment.ExcludeComments,Treatment.AddPairs];
+            : [Treatment.Reference,Treatment.LowerBoolean,Treatment.BooleanBalanced,Treatment.ExcludeComments,Treatment.AddPairs];
         int[] targets=smoke ? [1] : speed ? [9] : [16,64,128];
         var points=new List<StudyPoint>();
         var changes=new List<StudyChange>();

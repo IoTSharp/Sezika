@@ -34,6 +34,8 @@ if(args.Length==0||args[0]=="help")
     Console.WriteLine("RepositoryTrainer evaluate-baseline --base-model <directory> --head <asset> --head-sha <64hex> --baseline-report <json> --baseline-report-sha <64hex> --cases <json> --cases-sha <64hex> --gpu-uuid <32hex> --output <fresh-json>");
     Console.WriteLine("RepositoryTrainer serial-check --parent-plan <v5-plan> | serial-plan --parent <old-root> --run-id <new-id> --commit <source-sha> --output <new-plan>");
     Console.WriteLine("RepositoryTrainer serial-handoff --parent <old-root> --report-sha <last-verified> --resume <old-checkpoint> --plan <new-plan> --profile <new-profile> --stage-updates <1..64> --output <new-stage> --stop-file <stop>");
+    Console.WriteLine("RepositoryTrainer ordered-check --parent-plan <serial-plan> | ordered-plan --parent <serial-root> --run-id <new-id> --commit <source-base-sha> --source-manifest <snapshot-manifest> --output <new-plan>");
+    Console.WriteLine("RepositoryTrainer ordered-handoff --parent <serial-root> --report-sha <last-verified> --resume <old-checkpoint> --plan <new-plan> --profile <new-profile> --stage-updates <1..64> --output <new-stage> --stop-file <stop>");
     Console.WriteLine("RepositoryTrainer storage-check --output <fresh-directory> (tiny synthetic GPU save/reload/resume)");return 0;
 }
 var options=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -45,17 +47,18 @@ long LongNumber(string name,long fallback,long min,long max){var value=options.T
 using var budget=new RunBudget(Number("--timeout-seconds",900,1,86400),options.GetValueOrDefault("--cancel-file"));
 try
 {
-    if (args[0]=="serial-check") { CorpusWorkflow.CheckHandoff(Need("--parent-plan"),budget); return 0; }
-    if (args[0]=="serial-plan")
+    if (args[0] is "serial-check" or "ordered-check") { CorpusWorkflow.CheckHandoff(Need("--parent-plan"),budget,args[0]=="ordered-check"); return 0; }
+    if (args[0] is "serial-plan" or "ordered-plan")
     {
-        CorpusWorkflow.PrepareSerial(Need("--parent"),Need("--run-id"),Need("--commit"),Need("--output"),budget);
+        CorpusWorkflow.PrepareSerial(Need("--parent"),Need("--run-id"),Need("--commit"),Need("--output"),budget,
+            args[0]=="ordered-plan" ? Need("--source-manifest") : null);
         return 0;
     }
-    if (args[0]=="serial-handoff")
+    if (args[0] is "serial-handoff" or "ordered-handoff")
     {
         CorpusWorkflow.Run("train-corpus",Need("--plan"),Need("--output"),Need("--profile"),Need("--resume"),
             Number("--stage-updates",0,1,64),budget,stopFile:Need("--stop-file"),
-            parent:new SerialParent(Need("--parent"),Need("--report-sha")));
+            parent:new SerialParent(Need("--parent"),Need("--report-sha"),args[0]=="ordered-handoff"));
         return 0;
     }
     if(args[0]=="corpus-schedule-check"){CorpusWorkflow.SchedulerChecks(Need("--output"),budget);return 0;}

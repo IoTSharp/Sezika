@@ -19,7 +19,7 @@ internal static partial class CorpusWorkflow
     internal static string Algorithm(CorpusRunPlan plan)
     {
         // The evaluator also admits plans here without invoking the training CLI.
-        _ = UsesSerialExecution(plan);
+        _ = UsesOptimizedExecution(plan);
         return ScheduleIdentity(plan);
     }
     private static string ScheduleIdentity(CorpusRunPlan plan) => (plan.SchemaVersion,plan.Schedule) switch
@@ -257,6 +257,7 @@ internal static partial class CorpusWorkflow
         var lengths=Lengths(p,corpus,budget);var global=GlobalUpdates(p);var storage=StoragePlan(p);
         var balanced=p.SchemaVersion is 3 or 4 or 5;
         var batched=p.SchemaVersion==5;
+        bool ordered=p.ExecutionMode==OrderedFp32Mode;
         var policy=balanced ? TrainingPolicy(corpus,lengths,budget) : null;
         // Standalone balanced stages reserve time for a full checkpoint and stop at
         // committed updates. They never delegate to the legacy resident controller.
@@ -272,7 +273,7 @@ internal static partial class CorpusWorkflow
         if (parent is not null)
         {
             if (command != "train-corpus" || resume == null || stageUpdates is < 1 or > 64 || stopFile == null)
-                throw new InvalidDataException("Require a bounded serial handoff.");
+                throw new InvalidDataException("Require a bounded FP32 handoff.");
             (sourcePlan,sourceIdentity,lineage) = AdmitParent(parent,resume,p,identity,budget);
         }
         var initial=Resume(resume,sourcePlan,sourceIdentity,budget);
@@ -284,7 +285,7 @@ internal static partial class CorpusWorkflow
         {
             if(profilePath is null)throw new InvalidDataException("Complete same-instance corpus profile required.");
             profile=Assets.Read(profilePath,CorpusWorkflowJson.Default.CorpusProfileReceipt);
-            if(profile.BatchSize!=(batched?CorpusBatch.Size:0)||profile.Status!="PASS_real_base_corpus_profile_only"||profile.Inputs!=identity||profile.RunId!=p.RunId||profile.GpuUuid!=GpuUuid(p,stageGpuUuid)||profile.MaximumTokensTested<lengths.LongestTokens||!double.IsFinite(profile.MaximumStepSeconds)||profile.MaximumStepSeconds<=0||
+            if(profile.OrderedTailProbe!=ordered||profile.BatchSize!=(batched?CorpusBatch.Size:0)||profile.Status!="PASS_real_base_corpus_profile_only"||profile.Inputs!=identity||profile.RunId!=p.RunId||profile.GpuUuid!=GpuUuid(p,stageGpuUuid)||profile.MaximumTokensTested<lengths.LongestTokens||!double.IsFinite(profile.MaximumStepSeconds)||profile.MaximumStepSeconds<=0||
                 !File.Exists(Data.Within(Path.GetDirectoryName(Path.GetFullPath(profilePath))!,"resources-reclaimed.txt")))throw new InvalidDataException("Full corpus/profile/GPU identity gate differs.");
             var saves=1+(initial+stageUpdates)/interval-initial/interval;
             var estimate=4*profile.MaximumStepSeconds*stageUpdates+600+120*saves;
@@ -309,7 +310,10 @@ internal static partial class CorpusWorkflow
         GpuAdmission.RequireMemory(baseline.FreeBytes,p.MaximumOwnedBytes);
         if(profile is not null)GpuAdmission.RequireProfile(profilePath!,p,profile,device.Info,budget);
         var profileMaximumTokens=GpuAdmission.ProfileMaximumTokens(device.Info,p.MaximumTokens,lengths.LongestTokens);
-        Directory.CreateDirectory(output);double loss=0,maxStep=0;var syntheticPadded=false;string? checkpointPath=null,cursorPath=null,stopReason=null;var bound=command=="profile-corpus"?3:initial+stageUpdates;
+        // Ordered profiles reuse the largest frame on one further original
+        // batch. This checks the transition back to short groups after 8K.
+        int profileSteps=ordered?4:3;
+        Directory.CreateDirectory(output);double loss=0,maxStep=0;var syntheticPadded=false;string? checkpointPath=null,cursorPath=null,stopReason=null;var bound=command=="profile-corpus"?profileSteps:initial+stageUpdates;
         using(var trainer=TrainingDevice(p,device,model,budget))
         {
             if(resume is not null)Assets.Restore(resume,StoragePlan(sourcePlan),sourceIdentity,trainer,budget,savedSchedule?.Heads);
@@ -371,7 +375,17 @@ internal static partial class CorpusWorkflow
                     syntheticPadded|=batch.Padded;
                     inputSeconds+=Stopwatch.GetElapsedTime(inputStart).TotalSeconds;
                     timer=Stopwatch.StartNew();
-                    result=BackwardBatch(batch,trainer,profiling?null:counters,budget);
+                    long groupsBefore=trainer.PhysicalGroups;
+                    result=BackwardBatch(batch,trainer,profiling?null:counters,budget,ordered);
+                    if(ordered && profiling)
+                    {
+                        long groups=trainer.PhysicalGroups-groupsBefore;
+                        int maximum=batch.Examples.Max(x=>x.Ids.Length);
+                        if((step==2 && maximum!=profileMaximumTokens) ||
+                           (step==3 && (maximum>=profileMaximumTokens || groups>=batch.Examples.Length)))
+                            throw new InvalidDataException("Ordered full-shape to short-group profile was not exercised.");
+                        Console.WriteLine($"ordered_profile pass={step+1} longest={maximum} groups={groups} examples={batch.Examples.Length} tokens={result.TokenCount}");
+                    }
                     stageExamples+=batch.Examples.Length;
                 }
                 else
@@ -424,7 +438,7 @@ internal static partial class CorpusWorkflow
             if(command=="profile-corpus")
             {
                 var saveWatch=Stopwatch.StartNew();Assets.SaveCheckpoint(Data.Within(output,"profile-state-not-a-corpus-checkpoint"),storage,identity,trainer,budget,activeHeads:batched);
-                Data.WriteNew(Data.Within(output,"profile.json"),new CorpusProfileReceipt("PASS_real_base_corpus_profile_only",p.RunId,identity,device.Info.Uuid,profileMaximumTokens,maxStep,watch.Elapsed.TotalSeconds,device.GetMemorySnapshot().PeakOwnedBytes,syntheticPadded,false){CheckpointSeconds=saveWatch.Elapsed.TotalSeconds,BatchSize=batched?CorpusBatch.Size:0},CorpusWorkflowJson.Default.CorpusProfileReceipt);
+                Data.WriteNew(Data.Within(output,"profile.json"),new CorpusProfileReceipt("PASS_real_base_corpus_profile_only",p.RunId,identity,device.Info.Uuid,profileMaximumTokens,maxStep,watch.Elapsed.TotalSeconds,device.GetMemorySnapshot().PeakOwnedBytes,syntheticPadded,false){CheckpointSeconds=saveWatch.Elapsed.TotalSeconds,BatchSize=batched?CorpusBatch.Size:0,OrderedTailProbe=ordered},CorpusWorkflowJson.Default.CorpusProfileReceipt);
             }
             else
             {
@@ -433,7 +447,9 @@ internal static partial class CorpusWorkflow
                 Console.WriteLine(FormattableString.Invariant($"training timing records={stream.Completed-RecordsAt(p,initial)},updates={trainer.CompletedUpdates-initial},examples={stageExamples},token_count={trainTokens},setup_s={setupSeconds:F6},input_s={inputSeconds:F6},forward_backward_s={backwardSeconds:F6},adamw_s={optimizerSeconds:F6},saves={savesCompleted},save_s={saveSeconds:F6},through_last_save_s={phaseSeconds:F6},tokens_per_s={trainTokens/phaseSeconds:F3}"));
                 using var process=Process.GetCurrentProcess();var complete=trainer.CompletedUpdates==global;
                 var receipt=new CorpusStageReceipt(complete?"PASS_all_requested_corpus_epochs_GPU_saved_only":stopReason is null?"PASS_bounded_corpus_GPU_phase_saved_only":"PARTIAL_safe_boundary_checkpoint_saved",p.RunId,identity,device.Info.Uuid,Environment.ProcessId,process.StartTime.ToUniversalTime(),initial,trainer.CompletedUpdates,stageUpdates,global,stream.Completed/p.TrainRecords,stream.Completed%p.TrainRecords,trainer.CompletedUpdates==initial?0:loss/(trainer.CompletedUpdates-initial),watch.Elapsed.TotalSeconds,device.GetMemorySnapshot().PeakOwnedBytes,Data.FileHash(checkpointPath,budget),Data.FileHash(cursorPath,budget),complete,false,false){StopReason=stopReason};
-                receipt=receipt with{CheckpointEvery=interval,StageBySource=counters,SerialParent=lineage};
+                receipt=receipt with{CheckpointEvery=interval,StageBySource=counters,SerialParent=lineage,
+                    SourceTimingBasis=ordered?OrderedTimingBasis:null};
+                if(ordered) Console.WriteLine($"ordered_groups={trainer.PhysicalGroups} replays={trainer.ReplayedLayers} layer_waits={trainer.LayerSynchronizationCount} source_timing={OrderedTimingBasis}");
                 if(batched)
                 {
                     receipt=receipt with{CompletedRecords=stream.Completed,StageExamples=stageExamples,StageTokens=trainTokens,Heads=trainer.CompletedHeadUpdates};

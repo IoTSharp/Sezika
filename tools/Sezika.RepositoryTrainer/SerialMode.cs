@@ -7,40 +7,84 @@ namespace Sezika.RepositoryTrainer;
 internal static partial class CorpusWorkflow
 {
     internal const string SerialFp32Mode = "serial-fp32-v1";
+    internal const string OrderedFp32Mode = "ordered-fp32-v1";
 
     // The plan digest pins the execution mode. The order digest still describes
     // the same v5 records, six-way expansion, batch boundaries and head clocks.
-    private static bool UsesSerialExecution(CorpusRunPlan p) => p.ExecutionMode switch
+    private static bool UsesOptimizedExecution(CorpusRunPlan p) => p.ExecutionMode switch
     {
-        null => false,
-        SerialFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule } => true,
+        null when p.SourceManifestSha256 is null => false,
+        SerialFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule, SourceManifestSha256: null } => true,
+        OrderedFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule, SequenceEncoding: "json-unicode-v1",
+            SourceManifestSha256: { Length: 64 } sha } && sha.All(char.IsAsciiHexDigit) => true,
         _ => throw new InvalidDataException("Unknown execution mode or incompatible corpus schedule.")
     };
 
-    internal static string ExecutionManifest(CorpusRunPlan p) => UsesSerialExecution(p)
+    internal static string ExecutionManifest(CorpusRunPlan p) => UsesOptimizedExecution(p)
         ? EncoderExperiment.Manifest : CudaFullEncoderTrainer.BackwardManifestSha256;
 
     private static EncoderExperiment SerialSettings() => new(GroupSize: 1, ExtraActivationBytes: 256UL << 20,
         HalfInputs: false, GlobalHeadChunk: 0, TrimLongWorkspace: false, StageMomentsFrom: 0);
 
+    private static EncoderExperiment OrderedSettings() => new(GroupSize: 8, ExtraActivationBytes: 256UL << 20,
+        HalfInputs: false, GlobalHeadChunk: 0, TrimLongWorkspace: false, StageMomentsFrom: 0,
+        ShortCacheRows: 192, OrderedGroups: true);
+
     internal static CudaFullEncoderTrainer TrainingDevice(CorpusRunPlan p, CudaDevice device,
         IndependentEncoderModelPackage model, RunBudget budget)
     {
         budget.Check();
-        if (!UsesSerialExecution(p))
+        if (!UsesOptimizedExecution(p))
             return new(device, model.Encoder.Config, model.Encoder.Weights,
                 maximumOwnedBytes: p.MaximumOwnedBytes, cancellationToken: budget.Token);
 
-        // Match the serial prefix trial exactly. A physical group has just one
-        // example, so the source timing callback and accumulation stay in order.
+        // The two optimized paths use the same PTX. Their plan and executable
+        // identities bind distinct host-side grouping and cache settings.
         return new(device, model.Encoder.Config, model.Encoder.Weights, null, p.MaximumOwnedBytes,
-            budget.Token, optimized: true, synchronizationInterval: 4, experiment: SerialSettings());
+            budget.Token, optimized: true, synchronizationInterval: 4,
+            experiment: p.ExecutionMode == OrderedFp32Mode ? OrderedSettings() : SerialSettings());
     }
 
     private static void RequireGradientManifest(FullEncoderGradientResult result, string expected)
     {
         if (result.BackwardManifestSha256 != expected)
             throw new InvalidDataException("GPU reverse kernels differ from the plan-bound manifest.");
+    }
+
+    private static void CheckOrderedMode(CorpusRunPlan parent, CorpusRunPlan ordered, RunBudget budget)
+    {
+        budget.Check();
+        var json = CorpusWorkflowJson.Default.CorpusRunPlan;
+        string prior = JsonSerializer.Serialize(parent,json);
+        string next = JsonSerializer.Serialize(ordered,json);
+        if (prior.Contains(nameof(CorpusRunPlan.SourceManifestSha256), StringComparison.Ordinal) ||
+            JsonSerializer.Deserialize(prior,json) != parent || JsonSerializer.Deserialize(next,json) != ordered ||
+            OrderedSettings() != new EncoderExperiment(GroupSize: 8, ShortCacheRows: 192, OrderedGroups: true) ||
+            RecordsAt(ordered,78_627) != 629_016 || GlobalUpdates(ordered) != 1_824_090 ||
+            ExecutionManifest(ordered) != ExecutionManifest(parent) || Algorithm(ordered) != Algorithm(parent))
+            throw new InvalidDataException("Ordered execution changed the legacy binding or data schedule.");
+        CorpusRunPlan[] invalid = [
+            ordered with { SourceManifestSha256 = null }, ordered with { SourceManifestSha256 = new('z',64) },
+            ordered with { ExecutionMode = SerialFp32Mode }, ordered with { TrainerSha256 = parent.TrainerSha256 },
+            ordered with { CorpusManifestSha256 = new('0',64) }, ordered with { CheckpointEvery = 2048 },
+            ordered with { SequenceEncoding = null }
+        ];
+        foreach (var bad in invalid)
+        {
+            budget.Check();
+            try { SameRecipe(parent,bad,true); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidDataException("Invalid ordered upgrade was accepted.");
+        }
+        var first = new FullEncoderExample([1,2],[0,1],MarkerQuestionType.Boolean,[1f,0f]);
+        var second = first with { Ids = [1,2,3,4] };
+        var batch = new EncodedBatch([first,second,first],[1,1,1],["a","b","a"],
+            new(StringComparer.Ordinal) { ["a"] = new(2,0,0,1), ["b"] = new(1,0,0,1) }, false);
+        EstimateSourceTimes(batch,8,4,budget);
+        if (batch.Counts["a"] != new SourceTiming(2,4,2,1){ Examples=2 } ||
+            batch.Counts["b"] != new SourceTiming(1,4,2,1){ Examples=1 })
+            throw new InvalidDataException("Mixed-source timing attribution changed.");
+        Console.WriteLine($"PASS_ordered_fp32_plan_only rejected={invalid.Length} source_timing={OrderedTimingBasis} gpu=NOT_RUN");
     }
 
     internal static void CheckSerialMode(RunBudget budget)

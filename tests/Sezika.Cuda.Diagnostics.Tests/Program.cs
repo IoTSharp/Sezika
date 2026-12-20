@@ -48,6 +48,19 @@ static bool ValidTime(double milliseconds) => double.IsFinite(milliseconds) && m
 
 try
 {
+    if (args.Length == 1 && args[0] is "--online-attention-cpu" or "--online-attention-cpu-tiny")
+    {
+        global::Sezika.Cuda.Diagnostics.Tests.OnlineAttentionChecks.Run(
+            Check, deadline.Token, args[0] == "--online-attention-cpu-tiny");
+        Console.WriteLine($"Online attention CPU checks={passed} synthetic only GPU=NOT_RUN");
+        return 0;
+    }
+    if (args.Length == 1 && args[0] == "--activation-cache-cpu")
+    {
+        global::Sezika.Cuda.Diagnostics.Tests.PackedEncoderChecks.CheckLayout(Check);
+        Console.WriteLine($"Activation layout checks={passed} GPU=NOT_RUN");
+        return 0;
+    }
     if (args.Length == 1 && args[0] is "--chunk-attention" or "--chunk-attention-tiny")
     {
         using var gpu = CudaDevice.Open();

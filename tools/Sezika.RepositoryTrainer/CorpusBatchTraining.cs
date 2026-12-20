@@ -88,12 +88,36 @@ internal static partial class CorpusWorkflow
         return new(examples, weights, sources, counts, padded);
     }
 
+    private const string OrderedTimingBasis = "estimated_by_batch_token_share_v1";
+
+    // A group returns all its losses after the same blocking copy. Per-source
+    // callbacks cannot measure a split of that duration. Allocate batch time by
+    // actual expanded token counts and mark the estimate on the stage receipt.
+    private static void EstimateSourceTimes(EncodedBatch batch, int tokens, double seconds, RunBudget budget)
+    {
+        if (tokens < 1 || !double.IsFinite(seconds) || seconds < 0)
+            throw new InvalidDataException("Invalid batch duration or token count.");
+        for (int i = 0; i < batch.Examples.Length; i++)
+        {
+            budget.Check();
+            string source = batch.Sources[i];
+            var count = batch.Counts[source];
+            int length = batch.Examples[i].Ids.Length;
+            batch.Counts[source] = count with
+            {
+                Examples = count.Examples + 1,
+                Tokens = count.Tokens + length,
+                ComputeSeconds = count.ComputeSeconds + seconds * length / tokens
+            };
+        }
+    }
+
     private static FullEncoderGradientResult BackwardBatch(EncodedBatch batch, CudaFullEncoderTrainer trainer,
-        Dictionary<string, SourceTiming>? totals, RunBudget budget)
+        Dictionary<string, SourceTiming>? totals, RunBudget budget, bool ordered = false)
     {
         long before = Stopwatch.GetTimestamp();
         int observed = 0;
-        var result = trainer.BackwardWeightedBatch(batch.Examples, batch.Weights, 600, budget.Token, (done, size) =>
+        void Observe(int done, int size)
         {
             budget.Check();
             if (size != batch.Examples.Length || done != ++observed) throw new InvalidDataException("Batch progress.");
@@ -107,7 +131,14 @@ internal static partial class CorpusWorkflow
                 ComputeSeconds = count.ComputeSeconds + Stopwatch.GetElapsedTime(before, now).TotalSeconds
             };
             before = now;
-        });
+        }
+        var result = trainer.BackwardWeightedBatch(batch.Examples, batch.Weights, 600, budget.Token,
+            ordered ? null : Observe);
+        if (ordered)
+        {
+            EstimateSourceTimes(batch, result.TokenCount, Stopwatch.GetElapsedTime(before).TotalSeconds, budget);
+            observed = batch.Examples.Length;
+        }
         if (observed != batch.Examples.Length || result.TokenCount != batch.Counts.Values.Sum(x => x.Tokens))
             throw new InvalidDataException("Incomplete reverse batch.");
         if (totals != null)
@@ -127,13 +158,14 @@ internal static partial class CorpusWorkflow
     {
         var counts = report.StageBySource;
         long end = RecordsAt(plan, report.CompletedUpdates);
-        if (report.Heads is not { } heads || counts is not { Count: >= 1 and <= 17 } ||
+        if (report.SourceTimingBasis != (plan.ExecutionMode == OrderedFp32Mode ? OrderedTimingBasis : null) ||
+            report.Heads is not { } heads || counts is not { Count: >= 1 and <= 17 } ||
             report.CompletedRecords != end || report.CompletedEpochs != end / plan.TrainRecords ||
             report.WithinEpoch != end % plan.TrainRecords || report.GlobalUpdates != GlobalUpdates(plan) ||
             counts.Values.Sum(x => (long)x.Rows) != end - RecordsAt(plan, report.InitialUpdates) ||
             counts.Values.Sum(x => x.Examples) != report.StageExamples ||
             counts.Values.Sum(x => x.Tokens) != report.StageTokens ||
-            counts.Any(kv => kv.Value.Rows <= 0 ||
+            counts.Any(kv => kv.Value.Rows <= 0 || !double.IsFinite(kv.Value.ComputeSeconds) || kv.Value.ComputeSeconds < 0 ||
                 kv.Value.Examples != kv.Value.Rows * (kv.Key == CorpusBatch.SnliSource ? 6L : 1L) ||
                 kv.Value.Tokens < 2 * kv.Value.Examples || kv.Value.Tokens > plan.MaximumTokens * kv.Value.Examples))
             throw new InvalidDataException("Physical, expanded, token or update counts differ.");

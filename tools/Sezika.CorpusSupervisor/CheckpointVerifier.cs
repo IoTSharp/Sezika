@@ -36,9 +36,13 @@ internal static partial class CheckpointVerifier
                 manifest.GetString() != SerialManifest, "Serial kernels require an explicit execution mode.");
             return false;
         }
-        Require(mode.ValueKind == JsonValueKind.String && mode.GetString() == "serial-fp32-v1" &&
+        Require(mode.ValueKind == JsonValueKind.String && mode.GetString() is ("serial-fp32-v1" or "ordered-fp32-v1") &&
             Number(plan, "SchemaVersion") == 5 && Text(inputs, "BackwardManifestSha256") == SerialManifest,
-            "Unexpected execution mode, schema or serial FP32 manifest.");
+            "Unexpected execution mode, schema or FP32 manifest.");
+        if (mode.GetString() == "ordered-fp32-v1")
+            Require(plan.TryGetProperty("SourceManifestSha256", out var source) &&
+                source.ValueKind == JsonValueKind.String && source.GetString() is { Length: 64 } digest &&
+                digest.All(char.IsAsciiHexDigitLower), "Ordered execution requires pinned source inputs.");
         return true;
     }
 
@@ -46,11 +50,14 @@ internal static partial class CheckpointVerifier
     {
         using var legacy = JsonDocument.Parse("""{"SchemaVersion":5}""");
         using var candidate = JsonDocument.Parse("""{"SchemaVersion":5,"ExecutionMode":"serial-fp32-v1"}""");
+        using var ordered = JsonDocument.Parse($$"""{"SchemaVersion":5,"ExecutionMode":"ordered-fp32-v1","SourceManifestSha256":"{{new string('a',64)}}"}""");
+        using var noSource = JsonDocument.Parse("""{"SchemaVersion":5,"ExecutionMode":"ordered-fp32-v1"}""");
         using var unknown = JsonDocument.Parse("""{"SchemaVersion":5,"ExecutionMode":"other"}""");
         using var old = JsonDocument.Parse("""{"BackwardManifestSha256":"old"}""");
         using var serial = JsonDocument.Parse($$"""{"BackwardManifestSha256":"{{SerialManifest}}"}""");
         Require(!SerialExecution(legacy.RootElement, old.RootElement) &&
-            SerialExecution(candidate.RootElement, serial.RootElement), "Execution modes changed.");
+            SerialExecution(candidate.RootElement, serial.RootElement) &&
+            SerialExecution(ordered.RootElement, serial.RootElement), "Execution modes changed.");
         static void Reject(JsonDocument plan, JsonDocument inputs)
         {
             try { _ = SerialExecution(plan.RootElement, inputs.RootElement); }
@@ -58,6 +65,8 @@ internal static partial class CheckpointVerifier
             throw new InvalidDataException("Incompatible serial execution accepted.");
         }
         Reject(candidate, old);
+        Reject(ordered, old);
+        Reject(noSource, serial);
         Reject(unknown, serial);
         Reject(legacy, serial);
     }
@@ -128,6 +137,15 @@ internal static partial class CheckpointVerifier
                 "Unexpected v5 profile or seed.");
         var inputs = profile.GetProperty("Inputs");
         bool serial = SerialExecution(plan, inputs);
+        if (serial && Text(plan, "ExecutionMode") == "ordered-fp32-v1")
+        {
+            var manifestPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath))!, "source-manifest.json");
+            Require(Digest(Read(manifestPath)) == Text(plan, "SourceManifestSha256") &&
+                profile.GetProperty("OrderedTailProbe").GetBoolean(), "Ordered source manifest or long-input probe differs.");
+            if (isolated == null)
+                Require(Text(report, "SourceTimingBasis") == "estimated_by_batch_token_share_v1",
+                    "Grouped timing must explicitly identify the token-based estimate.");
+        }
         Require(predecessor is not { } previous || (previous.Serial != null) == serial,
             "Execution mode changed between stages.");
         Require(!prune || serial == (allowSerialRetirement != null),

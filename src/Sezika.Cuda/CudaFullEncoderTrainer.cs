@@ -69,7 +69,10 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         if (experiment is not null && (!optimized || experiment.GroupSize is < 1 or > 8 ||
             experiment.ExtraActivationBytes > 1024UL * 1024 * 1024 ||
             experiment.GlobalHeadChunk < 0 || experiment.GlobalHeadChunk > config.HeadCount ||
-            experiment.StageMomentsFrom is < 0 or > 8192))
+            experiment.StageMomentsFrom is < 0 or > 8192 ||
+            experiment.OrderedGroups && (experiment.HalfInputs || experiment.GlobalHeadChunk != 0) ||
+            experiment.ShortCacheRows != 0 && (experiment.ShortCacheRows is < 2 or > 1024 ||
+                (experiment.GroupSize != 1 && !experiment.OrderedGroups) || experiment.GlobalHeadChunk != 0)))
             throw new ArgumentOutOfRangeException(nameof(experiment));
         _experiment = experiment;
         config.Validate();weights.Validate(config);
@@ -167,7 +170,8 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         }
     }
     private void Copy(CudaDeviceBuffer x,CudaDeviceBuffer y,int count)=>_backward.Run(EncoderBackwardKernel.Copy,count,[K.View(x),K.View(y),K.Int(count)]);
-    private void DenseGradient(CudaDeviceBuffer x,Parameter p,CudaDeviceBuffer dy,CudaDeviceBuffer dx,int rows,int input,int output)
+    private void DenseGradient(CudaDeviceBuffer x,Parameter p,CudaDeviceBuffer dy,CudaDeviceBuffer dx,int rows,int input,int output,
+        ReadOnlySpan<ReductionSlice> slices, CancellationToken token)
     {
         if(!_optimized)
         {
@@ -175,7 +179,13 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             _backward.Run(EncoderBackwardKernel.LinearWeight,input*output,[K.View(x),K.View(dy),K.View(p.Gradient),K.Int(rows),K.Int(input),K.Int(output)]);return;
         }
         Project(dy,p.Weight,dx,rows,output,input,1);
-        Project(dy,x,p.Gradient,output,rows,input,2);
+        if (slices.IsEmpty)
+            Project(dy,x,p.Gradient,output,rows,input,2);
+        else foreach (var slice in slices)
+        {
+            token.ThrowIfCancellationRequested();
+            _backward.RegisterLinear(dy, x, p.Gradient, output, slice.Rows, input, 2, firstToken: slice.First);
+        }
     }
     private void Project(CudaDeviceBuffer a,CudaDeviceBuffer b,CudaDeviceBuffer c,int rows,int shared,int columns,int mode)
     {
@@ -189,10 +199,20 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         if(_optimized)Project(x,weights,output,rows,shared,columns,0);
         else _forward.Linear(x,weights,output,rows,shared,columns);
     }
-    private void NormGradient(CudaDeviceBuffer x,Parameter p,CudaDeviceBuffer dy,CudaDeviceBuffer dx,Frame f)
+    private void NormGradient(CudaDeviceBuffer x,Parameter p,CudaDeviceBuffer dy,CudaDeviceBuffer dx,Frame f,
+        ReadOnlySpan<ReductionSlice> slices, CancellationToken token)
     {
         _backward.Run(EncoderBackwardKernel.NormInput,f.Rows,[K.View(x),K.View(p.Weight),K.View(dy),K.View(dx),K.View(f.Xhat),K.Int(f.Rows),K.Int(Config.HiddenSize),K.Float(Config.NormEpsilon)]);
-        _backward.Run(EncoderBackwardKernel.NormWeight,Config.HiddenSize,[K.View(f.Xhat),K.View(dy),K.View(p.Gradient),K.Int(f.Rows),K.Int(Config.HiddenSize)]);
+        int h = Config.HiddenSize;
+        if (slices.IsEmpty)
+            _backward.Run(EncoderBackwardKernel.NormWeight,h,[K.View(f.Xhat),K.View(dy),K.View(p.Gradient),K.Int(f.Rows),K.Int(h)]);
+        else foreach (var slice in slices)
+        {
+            token.ThrowIfCancellationRequested();
+            int first = checked(slice.First * h), count = checked(slice.Rows * h);
+            _backward.Run(EncoderBackwardKernel.NormWeight,h,
+                [K.FloatSlice(f.Xhat, first, count), K.FloatSlice(dy, first, count), K.View(p.Gradient), K.Int(slice.Rows), K.Int(h)]);
+        }
     }
     private void LayerForward(int index,CudaDeviceBuffer x,Frame f,CancellationToken token,bool replayForBackward=false)
     {
@@ -233,6 +253,7 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             ? checked(Math.Max(_experiment!.GlobalHeadChunk * rows * rows,
                 Config.HeadCount * rows * Math.Min(rows, 2 * (Config.LocalAttention / 2) + 1)))
             : checked(Config.HeadCount * rows * longest);
+        int requestedScores = scores;
         if(_frame is null||rows>_frame.Capacity||scores>_frame.ScoreCapacity)
         {
             // Total token count and score capacity may peak in different groups.
@@ -255,10 +276,13 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             ReleaseWorkspace();
             _frame=new Frame(this,capacity,scores);WorkspaceGeneration++;
         }
-        _frame.Rows=rows;
-        _frame.Longest=longest;
+        _frame.SetShape(rows, longest, requestedScores);
         return _frame;
     }
+
+    // Model the same conservative frame reservation as the serial GPU path.
+    internal static ulong SerialFrameReservation(ModernBertConfig config, int capacity) =>
+        Frame.Required(config, capacity, checked(config.HeadCount * capacity * capacity), true);
     private void ReleaseWorkspace()
     {
         Exception? first=null;
@@ -401,9 +425,10 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             return Math.Max(0,loss[0]);
     }
 
-    private void Reverse(Frame f,int uniqueCount,CancellationToken token,Stopwatch watch,int maximumSeconds)
+    private void Reverse(Frame f,int uniqueCount,CancellationToken token,Stopwatch watch,int maximumSeconds,
+        ReadOnlySpan<ReductionSlice> slices = default)
     {
-            NormGradient(f.Boundaries[^1],_finalNorm,f.DY,f.DX,f);Copy(f.DX,f.DY,f.Rows*Config.HiddenSize);
+            NormGradient(f.Boundaries[^1],_finalNorm,f.DY,f.DX,f,slices,token);Copy(f.DX,f.DY,f.Rows*Config.HiddenSize);
             for(var i=_layers.Length-1;i>=0;i--)
             {
                 int completed=_layers.Length-1-i;
@@ -415,11 +440,11 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
                     ReplayedLayers++;
                 }
                 var l=_layers[i];var h=Config.HiddenSize;var n=f.Rows;
-                DenseGradient(f.Activated,l.Down,f.DY,f.DActivated,n,Config.IntermediateSize,h);
+                DenseGradient(f.Activated,l.Down,f.DY,f.DActivated,n,Config.IntermediateSize,h,slices,token);
                 _backward.Run(EncoderBackwardKernel.GatedGelu,n*Config.IntermediateSize,[K.View(f.Up),K.View(f.DActivated),K.View(f.DUp),K.Int(n),K.Int(Config.IntermediateSize)]);
-                DenseGradient(f.Norm2,l.Up,f.DUp,f.DNorm,n,h,2*Config.IntermediateSize);
-                NormGradient(f.Post,l.MlpNorm,f.DNorm,f.DX,f);_forward.Add(f.DY,f.DX,n*h); // residual through MLP
-                DenseGradient(f.Context,l.Output,f.DY,f.DContext,n,h,h);
+                DenseGradient(f.Norm2,l.Up,f.DUp,f.DNorm,n,h,2*Config.IntermediateSize,slices,token);
+                NormGradient(f.Post,l.MlpNorm,f.DNorm,f.DX,f,slices,token);_forward.Add(f.DY,f.DX,n*h); // residual through MLP
+                DenseGradient(f.Context,l.Output,f.DY,f.DContext,n,h,h,slices,token);
                 if (_experiment is not null)
                 {
                     int heads = Config.HeadCount;
@@ -440,13 +465,23 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
                     _backward.Run(EncoderBackwardKernel.Rope,n*h/2,[K.View(f.DQ),K.View(f.DK),K.Int(n),K.Int(Config.HeadCount),K.Int(h/Config.HeadCount),K.Float(i%Config.GlobalAttentionEvery==0?Config.GlobalRopeTheta:Config.LocalRopeTheta)]);
                 }
                 _backward.Run(EncoderBackwardKernel.Join,n*h,[K.View(f.DQ),K.View(f.DK),K.View(f.DV),K.View(f.DQkv),K.Int(n),K.Int(h)]);
-                DenseGradient(f.Norm,l.Qkv,f.DQkv,f.DNorm,n,h,3*h);
-                if(l.Norm is null)Copy(f.DNorm,f.DX,n*h);else NormGradient(f.Boundaries[i],l.Norm,f.DNorm,f.DX,f);
+                DenseGradient(f.Norm,l.Qkv,f.DQkv,f.DNorm,n,h,3*h,slices,token);
+                if(l.Norm is null)Copy(f.DNorm,f.DX,n*h);else NormGradient(f.Boundaries[i],l.Norm,f.DNorm,f.DX,f,slices,token);
                 _forward.Add(f.DY,f.DX,n*h); // residual through attention
                 EndLayer(completed+1,token,watch,maximumSeconds,reverse:true);
             }
-            NormGradient(f.Raw,_embeddingNorm,f.DY,f.DX,f);
-            _backward.Run(EncoderBackwardKernel.Embedding,uniqueCount*Config.HiddenSize,[K.View(f.Ids),K.View(f.Unique),K.View(f.DX),K.View(_embedding.Gradient),K.Int(f.Rows),K.Int(uniqueCount),K.Int(Config.HiddenSize)]);
+            NormGradient(f.Raw,_embeddingNorm,f.DY,f.DX,f,slices,token);
+            if (slices.IsEmpty)
+                _backward.Run(EncoderBackwardKernel.Embedding,uniqueCount*Config.HiddenSize,[K.View(f.Ids),K.View(f.Unique),K.View(f.DX),K.View(_embedding.Gradient),K.Int(f.Rows),K.Int(uniqueCount),K.Int(Config.HiddenSize)]);
+            else foreach (var slice in slices)
+            {
+                CheckDeadline(token, watch, maximumSeconds);
+                int hidden = Config.HiddenSize;
+                _backward.Run(EncoderBackwardKernel.Embedding, checked(slice.UniqueCount * hidden),
+                    [K.IntSlice(f.Ids, slice.First, slice.Rows), K.IntSlice(f.Unique, slice.UniqueStart, slice.UniqueCount),
+                     K.FloatSlice(f.DX, checked(slice.First * hidden), checked(slice.Rows * hidden)), K.View(_embedding.Gradient),
+                     K.Int(slice.Rows), K.Int(slice.UniqueCount), K.Int(hidden)]);
+            }
     }
     public void ApplyAdamW(float encoderRate,float headRate,float weightDecay=0.01f,CancellationToken cancellationToken=default)
         => ApplyUpdate(encoderRate,headRate,headRate,weightDecay,cancellationToken,activeOnly:false);
@@ -621,6 +656,8 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         internal readonly CudaDeviceBuffer? Bounds, MarkerByRow, Metadata, Scales;
         internal readonly CudaDeviceBuffer[] Boundaries;
         private readonly Activations[] _saved;
+        private readonly ActivationLayout _layout;
+        private int _activeSlots;
         private Activations _current;
         internal CudaDeviceBuffer Norm => _current.Norm;
         internal CudaDeviceBuffer Q => _current.Q;
@@ -633,11 +670,18 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         internal CudaDeviceBuffer Up => _current.Up;
         internal CudaDeviceBuffer Activated => _current.Activated;
 
+        internal void SetShape(int rows, int longest, int scores)
+        {
+            Rows = rows;
+            Longest = longest;
+            _activeSlots = _layout.Available(rows, scores);
+        }
+
         // Earlier layers share slot zero. Its last forward writer is also the
         // first retained layer, consumed before replay can overwrite it.
         internal bool SelectLayer(int index)
         {
-            int slot = index - (Boundaries.Length - 1 - _saved.Length);
+            int slot = index - (Boundaries.Length - 1 - _activeSlots);
             _current = _saved[Math.Max(0, slot)];
             return slot >= 0;
         }
@@ -663,8 +707,7 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             if (occupied > owner._maximumBytes || required > owner._maximumBytes - occupied)
                 throw new DecisionException("full_training_frame_budget","Full reverse frame and retained layer boundaries exceed memory budget.");
             var extraBudget = Math.Min(experiment?.ExtraActivationBytes ?? 0, owner._maximumBytes - occupied - required);
-            var tapeBytes = checked(4UL * (ulong)(7L * rows * h + 3L * rows * m + scores));
-            int slots = Math.Min(owner.Config.LayerCount, 1 + (int)(extraBudget / tapeBytes));
+            _layout = ActivationLayout.Create(owner.Config, rows, scores, extraBudget, experiment?.ShortCacheRows ?? 0);
             CudaDeviceBuffer A(int count) => owner.Allocate(count);
             Ids=A(rows);Unique=A(rows);Markers=A(candidates);Target=A(candidates);Raw=A(rows*h);
             Qkv=A(rows*3*h);Update=A(rows*h);Result=A(rows*h);Final=A(rows*h);Xhat=A(rows*h);
@@ -675,10 +718,14 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             {
                 Bounds=A(rows*2);MarkerByRow=A(rows);Metadata=A(16);Scales=A(8);
             }
-            _saved = new Activations[slots];
-            for (int i = 0; i < slots; i++)
-                _saved[i] = new(A(rows*h),A(rows*h),A(rows*h),A(rows*h),A(scores),
-                    A(rows*h),A(rows*h),A(rows*h),A(rows*2*m),A(rows*m));
+            _saved = new Activations[_layout.Count];
+            for (int i = 0; i < _saved.Length; i++)
+            {
+                int n = i < _layout.FullSlots ? rows : _layout.ShortRows;
+                int p = i < _layout.FullSlots ? scores : _layout.ShortScores;
+                _saved[i] = new(A(n*h),A(n*h),A(n*h),A(n*h),A(p),
+                    A(n*h),A(n*h),A(n*h),A(n*2*m),A(n*m));
+            }
             _current = _saved[0];
             Boundaries=new CudaDeviceBuffer[owner.Config.LayerCount+1];
             for(var i=0;i<Boundaries.Length;i++)Boundaries[i]=A(rows*h);

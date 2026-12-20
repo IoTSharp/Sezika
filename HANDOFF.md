@@ -1,3 +1,11 @@
+# 2026-12-21 福海已在保序合批 FP32 上接续 17 源全量训练
+
+先读[目标卡对照与验收](docs/evidence/fuhai-ordered-2026-12-21.md)。新根 `/root/sezika-experiments/ordered-v5-20261221-01a293ec`，单元 `sz-293ec-full.service`，启动时 Supervisor 3916969、Trainer 3916997。按单元、启动时间、父链、可执行 SHA 和日志重核实时身份。第 224,899 步为外部种子，首段目标 241,283。检查新根 STOP、CANCEL、full.log、full/verified.tsv、阶段 development.json、业务和 GPU 再操作，避免重复启动。新计划旁的 source-manifest.json 参与独立验证。
+
+原串行任务于 224,835 步已验停，原根 full/stage-0009 为回退点，保留其 STOP 和 driver。新单元继续使用该私有 driver。原 general-v5 的 stage-0004、serial-v5 的 stage-0008 断点已核验回收，元数据保留。新根 reference 只保留对照元数据，不用于恢复。看板仅新增 70-ordered.conf 和 /opt/sezika-serial-01a28a46/ordered.json。没有更换在线推理模型。试题与 CPU 诊断另行研究。
+
+首次周期保存 225,280 已由独立进程完成四文件读回，未单独从该点重启优化器。按实际账本区分保存、已验阶段和开发评测进度。审查原始记录与核验结果时只用本次新系列，历史段落中的 PID 和目录不代表当前状态。
+
 # 2026-12-19 福海已在原顺序 FP32 版本上接续全量训练
 
 先读[现场切换与核验记录](docs/evidence/gpu-serial-fuhai-2026-12-19.md)。当前根 `/root/sezika-experiments/serial-v5-20261219-01a28a46`，控制器 `sz-28a46-full.service`，启动 PID 3201088，首段训练 PID 3201156。按单元、出生时间、父链、实际程序 SHA 和 full.log 重新确认当前身份。先核 STOP/CANCEL、GPU 消费者、业务、磁盘、full/verified.tsv 与最新 development.json，不要重复启动。当前根内 driver 绑定独立 580.178.04 用户态库，不修改系统驱动。

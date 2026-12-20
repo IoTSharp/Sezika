@@ -104,10 +104,10 @@ internal static partial class CorpusWorkflow
             (labels && (args[1] is not ("profile" or "train" or "evaluate") || args[2]!="sqrt" || args[3]!="8" ||
                 !int.TryParse(args[15],out seed) || seed is not (17 or 29) ||
                 args[16] is not ("single" or "six" or "balanced" or "focal"))) ||
-            args[2] is not ("sqrt" or "unit" or "two" or "four" or "legacy24") ||
+            args[2] is not ("sqrt" or "unit" or "two" or "four" or "legacy24" or "bool-balanced") ||
             !int.TryParse(args[3],out int batch) || batch is not (4 or 8 or 16) ||
             !int.TryParse(args[8],out int end) || !int.TryParse(args[13],out int seconds) || seconds is <1 or >14400)
-            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (v5-labels appends seed single|six|balanced|focal previous-dev next-dev, v5-factors requires six and appends candidate-seed)");
+            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (arm: sqrt|unit|two|four|legacy24|bool-balanced; v5-labels appends seed single|six|balanced|focal previous-dev next-dev, v5-factors requires six and appends candidate-seed)");
         using var budget = new RunBudget(seconds,args[14]);
         var mode=args[1];
         var arm=args[2];
@@ -129,7 +129,10 @@ internal static partial class CorpusWorkflow
             BiasSchedule.Build(rows,arm,budget,seed,recipe is "balanced" or "focal");
         var study=labels?new LabelStudy(seed,recipe,rows,args[17],args[18],budget,candidateSeed):null;
         var dev=rows.Where(x=>x.Split=="development").ToArray();
-        var order=Data.Hash(string.Join("\n",stream.Select(x=>x.Row.RecordId)));
+        var orderMaterial = arm == "bool-balanced"
+            ? string.Join("\n", stream.Select(x => FormattableString.Invariant($"{x.Row.RecordId}:{x.Weight:R}")))
+            : string.Join("\n", stream.Select(x => x.Row.RecordId));
+        var order=Data.Hash(orderMaterial);
         var final=ProgressAt(stream,batch,total,budget);
         if (final is not { Records:17730,BoolQYes:5330,BoolQNo:3184,Massive:2048,Snli:2048,Civil:2048,Emotions:2048,HelpSteer:1024 } ||
             (batch==8 && final.Heads!=new HeadUpdateCounts(2216,2217,1024))) throw new InvalidDataException("Bad v5 endpoint.");
