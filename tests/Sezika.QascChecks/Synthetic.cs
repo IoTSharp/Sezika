@@ -4,6 +4,10 @@ namespace Sezika.QascChecks;
 
 internal static class Synthetic
 {
+    private const string Manifest = """
+        {"dataset":"QASC","upstreamRevision":"a34ba204eb9a33b919c10cc08f4f1c8dae5ec070","sourceUrl":"https://huggingface.co/datasets/allenai/qasc","license":"CC-BY-4.0","recordSchema":"qasc-original-jsonl-v1","familyKey":"question.stem.normalized","answerField":"answerKey","modelInputFields":["question.stem","question.choices[].text"],"excludedFields":["fact1","fact2","combinedfact","formatted_question","rationale"],"files":[{"split":"train","relativePath":"train.jsonl","sha256":"b9a297b5ab55f1605c7682ffbb7042c26d7ecb9ff1e1aa5a820d4e791c8302d1","rows":8134},{"split":"dev","relativePath":"dev.jsonl","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","rows":926},{"split":"test","relativePath":"test.jsonl","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","rows":920}],"status":"candidate"}
+        """;
+
     private const string Example = """
         {"id":"demo-1","question":{"stem":"Which tool measures temperature?","choices":[{"label":"B","text":"ruler"},{"label":"A","text":"thermometer"},{"label":"C","text":"clock"},{"label":"D","text":"compass"},{"label":"E","text":"wrench"},{"label":"F","text":"lamp"},{"label":"G","text":"brush"},{"label":"H","text":"spoon"}]},"answerKey":"A","fact1":"PRIVATE_FACT","combinedfact":"PRIVATE_COMBINATION","formatted_question":"Answer: A","rationale":"PRIVATE_EXPLANATION"}
         """;
@@ -20,6 +24,18 @@ internal static class Synthetic
         }
         static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
         var audit = new Audit(token);
+        Check(AdmissionManifestAudit.Validate(Bytes(Manifest), out var manifestReason) &&
+            manifestReason.StartsWith("manifest_schema_pass", StringComparison.Ordinal),
+            "admission manifest records provenance and split identity");
+        if (!tiny)
+        {
+            Check(!AdmissionManifestAudit.Validate(Bytes(Manifest.Replace("CC-BY-4.0", "unknown")), out var licenseReason) &&
+                licenseReason == "license", "manifest rejects unknown license");
+            Check(!AdmissionManifestAudit.Validate(Bytes(Manifest.Replace("train.jsonl", "../train.jsonl")), out var pathReason) &&
+                pathReason == "relative_path", "manifest rejects path traversal");
+            Check(!AdmissionManifestAudit.Validate(Bytes(Manifest.Replace("candidate", "admitted")), out var statusReason) &&
+                statusReason == "status", "manifest keeps training admission explicit");
+        }
         Check(audit.Inspect(Split.Train, Bytes(Example), out var result) == null &&
             result is { CorrectIndex: 1, Input.Stem: "Which tool measures temperature?" } &&
             result.Input.Choices.SequenceEqual(["ruler","thermometer","clock","compass","wrench","lamp","brush","spoon"]),

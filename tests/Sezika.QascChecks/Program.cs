@@ -15,9 +15,11 @@ internal static class Program
         {
             if (args is ["tiny"] or ["self-test"])
                 return Synthetic.Run(stop.Token, args[0] == "tiny");
+            if (args is ["manifest", var manifest])
+                return await AdmissionManifestAudit.FileAsync(manifest, stop.Token);
             if (args is not ["audit", var train, var dev, var test])
             {
-                Console.Error.WriteLine("Usage: tiny | self-test | audit train.jsonl dev.jsonl test.jsonl");
+                Console.Error.WriteLine("Usage: tiny | self-test | manifest manifest.json | audit train.jsonl dev.jsonl test.jsonl");
                 return 2;
             }
             // Read evaluation data first. No export exists, even on success.

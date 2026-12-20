@@ -11,6 +11,7 @@
 - ID、题干、选项文本按 Unicode NFKC、空白规整和大小写规整检查，题干还去掉末尾基础问号、句号和感叹号。先读 test 和 dev，再读 train。重复 ID 或规范化题干均触发失败。改变选项顺序不能绕过题干查重。文件总行数按上游分母核对，拒绝截短输入。
 - 每个文件不超过 16 MiB 和 10,000 行，每行不超过 32 KiB。总时限 60 秒，支持 Ctrl+C 取消，每千行报告计数。只对每种失败原因报告首个行号及累计数，单条按首个触发的问题归类。
 - 结构检查不证明答案内容正确，也不覆盖原始归档 SHA、许可、跨来源模板、翻译去重或独立评测集的全部污染风险。每次报告保持 `training_admitted=false`，不会把数据主动加入训练。来源与评测边界见[试题研究](../../docs/research/exam-sources-2026-12-21.md)。
+- 可选的 `manifest manifest.json` 命令只审计准入旁车清单。清单必须固定 QASC 上游 40 位修订、来源 URL、允许的许可表达式、原始 JSONL schema、题目家族键、答案字段、模型输入字段、排除字段、train/dev/test 三个相对路径、每个文件的 SHA-256 和原始行数。路径不能越出清单目录，状态必须保持 `candidate`。它不读取或哈希清单中列出的数据文件，也不会把状态改成已准入，因此通过只表示 provenance-only。
 
 ## 从仓库根目录执行
 
@@ -18,6 +19,7 @@
 dotnet build tests/Sezika.QascChecks/Sezika.QascChecks.csproj --disable-build-servers -m:1 -c Release -v:minimal
 dotnet tests/Sezika.QascChecks/bin/Release/net10.0/Sezika.QascChecks.dll tiny
 dotnet tests/Sezika.QascChecks/bin/Release/net10.0/Sezika.QascChecks.dll self-test
+dotnet tests/Sezika.QascChecks/bin/Release/net10.0/Sezika.QascChecks.dll manifest <manifest.json>
 dotnet tests/Sezika.QascChecks/bin/Release/net10.0/Sezika.QascChecks.dll audit <train.jsonl> <dev.jsonl> <test.jsonl>
 ```
 
@@ -25,4 +27,4 @@ dotnet tests/Sezika.QascChecks/bin/Release/net10.0/Sezika.QascChecks.dll audit <
 
 ## 2026-12-21 本地验证
 
-Windows x64，.NET SDK 11.0.101，net10.0 / C# 14。Release 构建 0 警告、0 错误。先执行 `tiny`，3 项通过，再执行 `self-test`，含上述 3 项在内共 22 项通过。覆盖无标签测试、重复答案键、重复标签、空选项、归一化后碰撞、测试与训练集泄漏、行数与取消。仅执行自写合成样例。未下载或执行原始 QASC 文件，真实数据结构与质量验收仍待核对。
+Windows x64，.NET SDK 11.0.101，net10.0 / C# 14。Release 构建 0 警告、0 错误。先执行 `tiny`，4 项通过，再执行 `self-test`，包含 manifest 许可、路径和状态拒绝在内共 26 项通过。覆盖无标签测试、重复答案键、重复标签、空选项、归一化后碰撞、测试与训练集泄漏、行数与取消。仅执行自写合成样例。未下载或执行原始 QASC 文件，真实数据结构、文件摘要、答案质量和许可证正文仍待核对。

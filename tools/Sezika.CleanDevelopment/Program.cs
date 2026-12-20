@@ -19,6 +19,12 @@ try
     }
     if (args.Length > 0 && args[0] == "label-inventory")
         return CorpusWorkflow.LabelInventory(args);
+    if (args is ["learning-check", var learningCancel])
+    {
+        using var learning = new RunBudget(30, learningCancel);
+        CorpusWorkflow.LearningAbilityChecks(learning);
+        return 0;
+    }
     if (args.Length > 0 && args[0] == "label-audit")
         return CorpusWorkflow.LabelAudit(args);
     if (args.Length > 0 && args[0] == "factor-audit")
@@ -66,6 +72,7 @@ try
         CorpusWorkflow.ConsistencyChecks(tiny, false);
         CorpusWorkflow.LabelMatrixChecks(tiny);
         CorpusWorkflow.LabelStudyChecks(tiny);
+        CorpusWorkflow.LearningAbilityChecks(tiny);
         CorpusWorkflow.FactorChecks(tiny);
         CorpusWorkflow.SourceGradientChecks(tiny);
         CorpusWorkflow.DiagnosticChecks(receipt, tiny);

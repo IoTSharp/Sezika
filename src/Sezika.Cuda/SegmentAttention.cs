@@ -91,6 +91,8 @@ internal sealed partial class CudaEncoderBackwardKernels
             if (rows <= 0 || heads <= 0 || dimension <= 0 || maxLength <= 0 || maxLength > rows ||
                 maxLength > ModernBertConfig.MaximumSupportedTokens || window < 0)
                 throw new ArgumentOutOfRangeException(nameof(maxLength));
+            if (headChunk < 0)
+                throw new ArgumentOutOfRangeException(nameof(headChunk));
             RequireElements(bounds, checked(rows * 2));
             int radius = window == 0 ? maxLength : Math.Min(window, maxLength);
             int width = Math.Min(maxLength, radius * 2 + 1);
