@@ -1,5 +1,11 @@
 # Sezika engineering rules
 
+## Scope and prompt maintenance
+
+- These rules apply to `D:\source\Sezika` and its project-local skills. System, developer, user, and machine-wide `AGENTS.md` instructions take precedence when they conflict.
+- When a task uses an OpenAI or Codex product, read the system `.system/openai-docs` skill and the current official documentation before changing model or API guidance. Keep model-specific facts in a dated evidence note instead of hard-coding them into Sezika's runtime rules.
+- Keep additions task-specific. Preserve conventions that affect correctness, remove redundant broad wording one change at a time, and compare representative tasks with the same settings. Long-running work must define verification, allow an in-scope recovery path, and report blockers and progress.
+
 - Sezika 是独立的 multilingual, non-autoregressive System 1 decision engine，使用 C# / .NET 10；核心部署目标为 Native AOT。
 - 项目不固定 .NET SDK 版本；`global.json` 仅排除预览版 SDK，目标框架仍为 `net10.0`、语言版本仍为 C# 14。每次构建记录实际选用的 SDK 版本与工具身份，已冻结的构建证明和运行合同不随环境变化改写。
 - 模型、CPU/GPU 算子及调度必须使用 C#。运行时只允许调用系统/显卡驱动 API，如 CUDA Driver；不允许 C++ bridge、ONNX Runtime、LibTorch、cuBLAS/cuDNN、远端 API 或关键词规则替代本项目推理。
@@ -13,7 +19,7 @@
 - probability、distribution concentration 与实际正确率不得混称；拒答和失败必须有明确语义，模型预测不能成为执行授权。
 - 使用静态类型、source-generated System.Text.Json、显式类型判别。不得动态加载程序集、运行代码生成，或 blanket suppression 隐藏 trim/AOT 警告。
 - 普通类型不重复加产品名前缀；程序集、命名空间和公开命令可以使用 Sezika。
-- 为完成当前任务所必需的构建、测试、启动、训练、模型下载和离线教师调用可主动执行，无需逐项再次请求授权；执行前核对来源、许可、模型与数据身份，并为每项设置范围、资源及墙钟上限，记录版本、命令、进程、结果和证据。对外发布或部署仍须当前请求明确授权。
+- 为完成当前任务所必需的本地构建、测试、启动和离线准备可主动执行。外部主机或 GPU、租机开机、正式训练、模型或数据下载与写入、发布和部署，仅在当前请求明确授权并通过前置核对后执行。每项操作都要核对来源、许可、模型与数据身份，设置范围、资源和墙钟上限，并记录版本、命令、进程、结果与证据。
 - 正式训练、批量教师采集和批量特征计算使用 GPU；CPU 限小规模兼容性、数值参考与故障诊断。GPU 前向、反向训练和实际性能须分别验收，不以已有前向结果宣称训练支持。
 - Windows 仅使用 PowerShell 7+，先核对版本。工具发现限 PATH、明确配置与已知路径，禁止广域目录扫描。
 - 任何循环、轮询、重试或批处理必须有最大迭代/项目数与墙钟超时、取消及进度；生成循环先核对比较条件并用极小输入试运行。

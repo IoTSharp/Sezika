@@ -1,4 +1,4 @@
 interface:
   display_name: "Sezika 租用 GPU 训练"
-  short_description: "在租期内准备完整 GPU 资料、固定训练、下载模型并独立验收"
-  default_prompt: "使用 $sezika-rental-training，在指定租期内准备本次 SSH 和完整资产，执行已授权的固定训练，优先下载模型并独立验收。"
+  short_description: "准备并验证已授权的限时 GPU 资料与固定实验"
+  default_prompt: "使用 $sezika-rental-training，在当前明确授权且前置核对通过时准备指定租期的 SSH 和完整资产，执行已批准的固定训练，优先读回模型并独立验收；否则只做离线准备并报告 NOT_RUN。"

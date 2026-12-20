@@ -7,7 +7,7 @@
 | 配置准备/完整冻结 | Tooling task prepare、bundle build/freeze、archive pack/extract |
 | 全量输入前置检查 | task validate-inputs固定plan/policy/readback及完整资产；真实resident必须携带同计划InputAdmission，未通过不能启动；新增路径按ROADMAP实际验收 |
 | 精确进程生命周期 | Tooling process run；Job或C#broker/watchdog，真实字节/argv/出生身份/父链与finally回收 |
-| SSH/SFTP | RemoteTool固定主机键、typed upload/download/dispatch，独立NativeAOT worker及完整代码/runtime清单 |
+| SSH/SFTP | RemoteTool固定主机键、typed upload/download/dispatch，本轮证据已验证的固定 C# worker 及完整代码/runtime清单；Native AOT/Driver 路径未通过本轮门槛时保持 `NOT_RUN` |
 | 输入仓库与发布 | 原生Git/LFS和C#HTTP准备/预览/授权写入/独立fresh读回 |
 | 数据/教师与验证 | DatasetTool、TeacherTool、Corpus/Validation命令；不读取仓库loader/helper |
 | 来源采集与模型资产 | source acquire固定输入/完整ledger；model mirror/verify固定四角色manifest、cache及完整SHA读回 |
