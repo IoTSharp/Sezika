@@ -93,11 +93,21 @@ internal static partial class CorpusWorkflow
         return p.Updates;
     }
 
-    internal static int RunBias(string[] args)
+    internal static int RunBiasSeed(string[] args)
+    {
+        if (args.Length != 16 || args[0] != "v5-seed" || !int.TryParse(args[15], out var seed) || seed is not (17 or 29 or 41))
+            throw new ArgumentException("v5-seed mode arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file seed");
+        var core = new string[15];
+        core[0] = "v5";
+        Array.Copy(args, 1, core, 1, 14);
+        return RunBias(core, seed);
+    }
+
+    internal static int RunBias(string[] args, int seedOverride = 17)
     {
         bool factors=args[0]=="v5-factors";
         bool labels = factors || args[0]=="v5-labels";
-        int seed=17, candidateSeed=0;
+        int seed=seedOverride, candidateSeed=0;
         if (args.Length != (factors?20:labels?19:15) || args[1] is not ("scan" or "profile" or "train" or "evaluate" or "study" or "speed" or "smoke") ||
             (factors && (args[16]!="six" || !int.TryParse(args[19],out candidateSeed) ||
                 candidateSeed is not (17 or 29 or 41) || (args[1]=="train" && (args[8]!="16" || args[11]!="-")))) ||

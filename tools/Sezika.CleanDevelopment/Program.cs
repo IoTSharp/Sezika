@@ -9,6 +9,8 @@ try
         return CorpusWorkflow.EncoderTrial(args);
     if (args.Length > 0 && args[0] is "v5" or "v5-labels" or "v5-factors")
         return CorpusWorkflow.RunBias(args);
+    if (args.Length > 0 && args[0] == "v5-seed")
+        return CorpusWorkflow.RunBiasSeed(args);
     if (args is ["factor-check", var input, var stop])
     {
         using var bounds=new RunBudget(160,stop);

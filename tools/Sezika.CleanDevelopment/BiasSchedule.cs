@@ -118,7 +118,8 @@ internal static class BiasSchedule
     {
         17 => "bias-v5/17/",
         29 => "bias-v5/29/",
-        _ => throw new ArgumentOutOfRangeException(nameof(seed), "Expected seed 17 or 29.")
+        41 => "bias-v5/41/",
+        _ => throw new ArgumentOutOfRangeException(nameof(seed), "Expected seed 17, 29 or 41.")
     };
 
     // Labels are semantic IDs, not the candidate positions in the source row.
