@@ -10,11 +10,13 @@
 
 ✅ [P1/P2 初步数值实验](docs/evidence/attention-research-2026-12-21.md)已核对主机传输次数、分块注意力前反向、归一化与 BF16 舍入。仅 CPU 合成诊断。完成[公开试题来源调研](docs/research/exam-sources-2026-12-21.md)和 [QASC 隔离检查原型](tests/Sezika.QascChecks/README.md)，未混入原有训练。
 
+✅ [GPU 分块 Attention 与等效 SASS 复核](docs/evidence/attention-gpu-validation-2026-12-21.md)通过本机 RTX 4070 Laptop 的 8,192×12×64 分块算子、tiny 矩阵/激活复用检查，并以 CUDA 13.2 `sm_89` 等效 cubin 回读 `FFMA`。运行时 Driver JIT 的 loaded cubin、Tensor Core、正式训练质量和 Native AOT 仍未验收。
+
 ⏳ 核对 241,283 步完整阶段、业务负载、保存开销与独立评测。继续分析 Boolean 负例、MASSIVE 与 SNLI 同错。按语言研究分词效率，单独做 GPU 分块、低精度与实际指令验证。试题按来源授权、唯一正确答案、家族去重和留出边界分批准入，另建数据版本和计划。
 
 ### 2026-12-21 三条并行研发主线
 
-⏳ **计算引擎** 继续研究 C# 分块 Attention、矩阵分块、内存复用和 Tensor Core 使用条件。CPU 合成诊断、真实 GPU 指令、长时间训练质量和 Native AOT 分开验收。当前 BF16 输入误差仍超过诊断阈值，不能称为已启用的混合精度路径。
+⏳ **计算引擎** 继续研究 C# 分块 Attention、矩阵分块、内存复用和 Tensor Core 使用条件，遵循[分项验收合同](docs/research/compute-engine-validation-contract-2026-12-21.md)。CPU 合成诊断、GPU 算子、运行时实际指令、长时间训练质量和 Native AOT 分开验收。当前 BF16 输入误差仍超过诊断阈值，不能称为已启用的混合精度路径。
 
 ⏳ **高质量数据** 建立数学、语文、英语、法规、交通安全和逻辑推理题库。每条记录保留来源授权、版本、题目 ID、家族 ID、唯一答案和哈希，训练、开发、校准与封存测试分开管理。详细准入边界见 [有答案试题来源调研](docs/research/exam-sources-2026-12-21.md)。
 

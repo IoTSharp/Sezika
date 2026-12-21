@@ -4,6 +4,7 @@
 
 - 2026-12-21 [福海 RTX 4090 交接](docs/evidence/fuhai-ordered-2026-12-21.md)新增有固定父断点和工程清单约束的保序合批模式，核对同卡 64 步终态、长短输入与开发样本后接续 17 源全量训练。保留 Civil Comments。分来源时长标记为按 token 分摊的估算。
 - 2026-12-21 完成[分块注意力等 CPU 对照](docs/evidence/attention-research-2026-12-21.md)与[试题数据源研究](docs/research/exam-sources-2026-12-21.md)。新增隔离 QASC 检查，使用合成样本验证，未改变训练集。
+- 2026-12-21 新增[计算引擎分项验收合同](docs/research/compute-engine-validation-contract-2026-12-21.md)和[GPU 分块 Attention 与等效 SASS 复核](docs/evidence/attention-gpu-validation-2026-12-21.md)。本机 RTX 4070 Laptop 完成 8,192×12×64 分块算子和 tiny 矩阵/激活复用检查。等效 `sm_89` cubin 只见 `FFMA`，运行时 Driver JIT 指令、Tensor Core、正式训练和 Native AOT 仍分开保留为未验收门。
 - 2026-12-21 新增 [Boolean 正负类别偏差研究合同](docs/research/boolean-bias-plan-2026-12-21.md)，把计算引擎、高质量数据和模型学习能力列为并行主线。`BiasSchedule` 增加保持 BoolQ 总损失质量不变的 `bool-balanced` 逆频率实验臂，并把该臂的样本权重纳入输入顺序哈希。构建和合成检查通过，未进行真实 GPU 质量验收，也未改变默认训练。
 
 - 2026-12-20 [保序合批和数据来源对照](docs/evidence/ordered-gpu-civil-2026-12-20.md)新增 C# 分段梯度累加、诊断回放和 Civil Comments 家族消融。本机 RTX 4070 Laptop 同构建 64 步保序合批加缓存的计算吞吐提高 28.34%，独立恢复后完整状态摘要与基线相同。数据限量和排除对照不改变原始语料与正式计划。
