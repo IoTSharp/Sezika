@@ -32,6 +32,7 @@ internal static class BiasSchedule
         // BoolQ hard labels use BooleanClassWeight below. This arm keeps the
         // existing soft-label source weighting unchanged.
         "bool-balanced" => 1,
+        "position-control" => 1,
         _ => throw new InvalidDataException("Unknown arm or missing class mass.")
     };
 
@@ -68,7 +69,7 @@ internal static class BiasSchedule
     // instead of 4. In those batches the extra slot is Score. Of the other 1864,
     // 672 swap one alternating comment/choice slot for Score. Each complete batch
     // still contains at least one example of each BoolQ class and both task families.
-    private static IEnumerable<Pool> Order(RunBudget budget)
+    private static IEnumerable<Pool> Order(RunBudget budget, bool positionControl = false, int seed = 17)
     {
         static bool Due(int n, int count, int total) =>
             ((n + 1) * count + total - 1) / total != (n * count + total - 1) / total;
@@ -83,18 +84,34 @@ internal static class BiasSchedule
             bool swapComment = swap && (swaps++ & 1) == 0;
             bool extraNo = !three && (i < Warm || Due(four - Warm, 711, Four - Warm));
             if (!three) four++;
-            yield return Pool.Yes;
-            yield return Choice();
-            yield return Pool.No;
-            yield return Comment();
-            yield return Pool.Yes;
-            yield return swap && !swapComment ? Pool.Score : Choice();
-            yield return three ? Pool.Score : extraNo ? Pool.No : Pool.Yes;
-            yield return swapComment ? Pool.Score : Comment();
+            Pool[] batch =
+            [
+                Pool.Yes,
+                Choice(),
+                Pool.No,
+                Comment(),
+                Pool.Yes,
+                swap && !swapComment ? Pool.Score : Choice(),
+                three ? Pool.Score : extraNo ? Pool.No : Pool.Yes,
+                swapComment ? Pool.Score : Comment()
+            ];
+            // The control arm only swaps one positive and one negative BoolQ
+            // slot. All other source slots and per-batch quotas stay fixed.
+            if (positionControl && ((i + seed) & 1) == 0)
+                (batch[0], batch[2]) = (batch[2], batch[0]);
+            foreach (var pool in batch) yield return pool;
             if ((i + 1) % 512 == 0) Console.WriteLine($"bias schedule batches={i + 1}/{Full}");
         }
-        yield return Pool.Yes;
-        yield return Pool.No;
+        if (positionControl && ((Full + seed) & 1) == 0)
+        {
+            yield return Pool.No;
+            yield return Pool.Yes;
+        }
+        else
+        {
+            yield return Pool.Yes;
+            yield return Pool.No;
+        }
     }
 
     private static string Prefix(int seed) => seed switch
@@ -201,7 +218,7 @@ internal static class BiasSchedule
         }
         var result = new (TrainingRow Row, float Weight)[BiasRows.Train];
         int position = 0;
-        foreach (Pool pool in Order(budget))
+        foreach (Pool pool in Order(budget, arm == "position-control", seed))
         {
             budget.Check();
             int i = (int)pool;
@@ -219,6 +236,9 @@ internal static class BiasSchedule
         if (!tiny.SequenceEqual(new[] { Pool.Yes, Pool.Massive, Pool.No, Pool.Civil,
                 Pool.Yes, Pool.Snli, Pool.No, Pool.Score }))
             throw new InvalidDataException("Unexpected first batch.");
+        var control = Order(budget, true, 16).Take(8).ToArray();
+        if (control.SequenceEqual(tiny) || control[0] != Pool.No || control[2] != Pool.Yes)
+            throw new InvalidDataException("Position control did not swap BoolQ slots.");
         var soft = new TrainingRow("tiny", Data.Hash("family"), "1", "train", "en",
             MarkerQuestionType.Boolean, "state", "question", [new("false","false"), new("true","true")],
             [0.75f, 0.25f], Data.Hash("line"), 1);
@@ -292,6 +312,6 @@ internal static class BiasSchedule
             foreach (var pool in batch) counts[(int)pool]++;
         }
         if (batches != Full + 1 || !counts.SequenceEqual(Counts)) throw new InvalidDataException("v5 totals differ.");
-        Console.WriteLine("PASS v5 source quotas, paired BoolQ, 2216 full batches + 2 records, five soft weighting arms and BoolQ inverse-frequency weights.");
+        Console.WriteLine("PASS v5 source quotas, paired BoolQ, position control, five soft weighting arms and BoolQ inverse-frequency weights.");
     }
 }

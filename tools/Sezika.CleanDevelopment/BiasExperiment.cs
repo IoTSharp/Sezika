@@ -100,14 +100,14 @@ internal static partial class CorpusWorkflow
         int seed=17, candidateSeed=0;
         if (args.Length != (factors?20:labels?19:15) || args[1] is not ("scan" or "profile" or "train" or "evaluate" or "study" or "speed" or "smoke") ||
             (factors && (args[16]!="six" || !int.TryParse(args[19],out candidateSeed) ||
-                candidateSeed is not (17 or 29) || (args[1]=="train" && (args[8]!="16" || args[11]!="-")))) ||
+                candidateSeed is not (17 or 29 or 41) || (args[1]=="train" && (args[8]!="16" || args[11]!="-")))) ||
             (labels && (args[1] is not ("profile" or "train" or "evaluate") || args[2]!="sqrt" || args[3]!="8" ||
-                !int.TryParse(args[15],out seed) || seed is not (17 or 29) ||
+                !int.TryParse(args[15],out seed) || seed is not (17 or 29 or 41) ||
                 args[16] is not ("single" or "six" or "balanced" or "focal"))) ||
-            args[2] is not ("sqrt" or "unit" or "two" or "four" or "legacy24" or "bool-balanced") ||
+            args[2] is not ("sqrt" or "unit" or "two" or "four" or "legacy24" or "bool-balanced" or "position-control") ||
             !int.TryParse(args[3],out int batch) || batch is not (4 or 8 or 16) ||
             !int.TryParse(args[8],out int end) || !int.TryParse(args[13],out int seconds) || seconds is <1 or >14400)
-            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (arm: sqrt|unit|two|four|legacy24|bool-balanced; v5-labels appends seed single|six|balanced|focal previous-dev next-dev, v5-factors requires six and appends candidate-seed)");
+            throw new ArgumentException("v5 scan|profile|train|evaluate|smoke|speed|study arm batch rows base gpu output end profile profile-sha checkpoint cursor-sha seconds cancel-file (arm: sqrt|unit|two|four|legacy24|bool-balanced|position-control; seeds: 17|29|41; v5-labels appends seed single|six|balanced|focal previous-dev next-dev, v5-factors requires six and appends candidate-seed)");
         using var budget = new RunBudget(seconds,args[14]);
         var mode=args[1];
         var arm=args[2];
@@ -143,7 +143,7 @@ internal static partial class CorpusWorkflow
             return 0;
         }
         var run=factors?$"bias-v5-factors-fixed29-o{seed}-c{candidateSeed}-six-b8-v1":
-            labels?$"bias-v5-labels-{seed}-{recipe}-b8-v1":$"bias-v5-17-{arm}-b{batch}";
+            labels?$"bias-v5-labels-{seed}-{recipe}-b8-v1":$"bias-v5-{seed}-{arm}-b{batch}";
         var exe=Data.FileHash(Environment.ProcessPath!,budget);
         using var model=IndependentModelLoader.Load(args[5],new(){Kernel=EncoderKernelMode.Scalar},budget.Token);
         if(model.EncoderSha256!=IndependentModelLoader.ConvertedEncoderSha256 || model.TokenizerSha256!=IndependentModelLoader.TokenizerSha256)
