@@ -24,11 +24,16 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
     private readonly Layer[] _layers;
     private Parameter _embedding;
     private readonly Parameter _embeddingNorm,_finalNorm,_head;
+    // Packed loss values are written by physical groups and read once after the
+    // complete logical batch. Keep this outside Frame because a shape change can
+    // replace the frame while the same logical batch is still being accumulated.
+    private readonly CudaDeviceBuffer? _packedLosses;
     private readonly CudaDeviceBuffer _finiteStatus;
     private readonly ulong _maximumBytes;
     private readonly bool _optimized;
     private readonly int _synchronizationInterval;
     internal long LayerSynchronizationCount { get; private set; }
+    internal long PackedLossReadbacks { get; private set; }
     private bool _disposed,_busy,_poisoned,_hasGradient,_pendingBatch,_discarded;
     private long _updates;
     private int _activeMask;
@@ -71,6 +76,8 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             experiment.GlobalHeadChunk < 0 || experiment.GlobalHeadChunk > config.HeadCount ||
             experiment.StageMomentsFrom is < 0 or > 8192 ||
             experiment.OrderedGroups && (experiment.HalfInputs || experiment.GlobalHeadChunk != 0) ||
+            experiment.AdaptiveActivations && (!experiment.OrderedGroups || experiment.TrimLongWorkspace ||
+                experiment.StageMomentsFrom != 0) ||
             experiment.ShortCacheRows != 0 && (experiment.ShortCacheRows is < 2 or > 1024 ||
                 (experiment.GroupSize != 1 && !experiment.OrderedGroups) || experiment.GlobalHeadChunk != 0)))
             throw new ArgumentOutOfRangeException(nameof(experiment));
@@ -98,6 +105,7 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
                     Add(prefix+"mlp.Wo.weight",[config.HiddenSize,config.IntermediateSize],l.MlpDown,true,false,cancellationToken));
             }
             _head=Add("head.linear.weight",[3,config.HiddenSize],initialHead??new float[3*config.HiddenSize],true,true,cancellationToken);
+            _packedLosses=experiment is null ? null : Allocate(64);
             _finiteStatus=Allocate(optimized?1:(_parameters.Max(p=>p.Info.Elements)+4095)/4096);
             _workspaceStart=_owned.Count;
             _device.Synchronize();
@@ -657,6 +665,9 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
         internal readonly CudaDeviceBuffer[] Boundaries;
         private readonly Activations[] _saved;
         private readonly ActivationLayout _layout;
+        private readonly ModernBertConfig _config;
+        private readonly CudaDeviceBuffer? _pool;
+        private readonly int _poolElements;
         private int _activeSlots;
         private Activations _current;
         internal CudaDeviceBuffer Norm => _current.Norm;
@@ -672,9 +683,37 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
 
         internal void SetShape(int rows, int longest, int scores)
         {
+            if (Rows == rows && Longest == longest) return;
             Rows = rows;
             Longest = longest;
-            _activeSlots = _layout.Available(rows, scores);
+            if (_pool is null)
+            {
+                _activeSlots = _layout.Available(rows, scores);
+                return;
+            }
+
+            // All kernels for the preceding group have been submitted to the
+            // same stream. Repartition only the extra storage, never slot zero.
+            // The new views stay fixed from the first forward to the last replay.
+            _activeSlots = ActivationLayout.PoolSlots(_config, rows, scores, _poolElements);
+            int offset = 0;
+            CudaDeviceBuffer Take(int elements)
+            {
+                var view = _pool.SliceFloats(offset, elements);
+                offset = checked(offset + elements);
+                return view;
+            }
+            for (int i = 1; i < _activeSlots; i++)
+                _saved[i] = AllocateSlot(rows, scores, Take);
+            if ((ulong)offset * sizeof(float) != (ulong)(_activeSlots - 1) * ActivationLayout.SlotBytes(_config, rows, scores))
+                throw new InvalidOperationException("Activation slot size mismatch.");
+        }
+
+        private Activations AllocateSlot(int rows, int scores, Func<int, CudaDeviceBuffer> allocate)
+        {
+            int h = checked(rows * _config.HiddenSize), m = checked(rows * _config.IntermediateSize);
+            return new(allocate(h), allocate(h), allocate(h), allocate(h), allocate(scores),
+                allocate(h), allocate(h), allocate(h), allocate(checked(2 * m)), allocate(m));
         }
 
         // Earlier layers share slot zero. Its last forward writer is also the
@@ -697,6 +736,7 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
 
         internal Frame(CudaFullEncoderTrainer owner, int rows, int scores)
         {
+            _config = owner.Config;
             Rows = Capacity = rows;
             ScoreCapacity = scores;
             int h = owner.Config.HiddenSize, m = owner.Config.IntermediateSize;
@@ -707,7 +747,9 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             if (occupied > owner._maximumBytes || required > owner._maximumBytes - occupied)
                 throw new DecisionException("full_training_frame_budget","Full reverse frame and retained layer boundaries exceed memory budget.");
             var extraBudget = Math.Min(experiment?.ExtraActivationBytes ?? 0, owner._maximumBytes - occupied - required);
-            _layout = ActivationLayout.Create(owner.Config, rows, scores, extraBudget, experiment?.ShortCacheRows ?? 0);
+            bool adaptive = experiment is { AdaptiveActivations: true };
+            _layout = adaptive ? new(1, 0, 0, 0, 0)
+                : ActivationLayout.Create(owner.Config, rows, scores, extraBudget, experiment?.ShortCacheRows ?? 0);
             CudaDeviceBuffer A(int count) => owner.Allocate(count);
             Ids=A(rows);Unique=A(rows);Markers=A(candidates);Target=A(candidates);Raw=A(rows*h);
             Qkv=A(rows*3*h);Update=A(rows*h);Result=A(rows*h);Final=A(rows*h);Xhat=A(rows*h);
@@ -718,13 +760,17 @@ public sealed partial class CudaFullEncoderTrainer : IDisposable
             {
                 Bounds=A(rows*2);MarkerByRow=A(rows);Metadata=A(16);Scales=A(8);
             }
-            _saved = new Activations[_layout.Count];
-            for (int i = 0; i < _saved.Length; i++)
+            if (adaptive)
+            {
+                _poolElements = ActivationLayout.PoolElements(_config, rows, scores, extraBudget);
+                if (_poolElements > 0) _pool = A(_poolElements);
+            }
+            _saved = new Activations[adaptive ? _config.LayerCount : _layout.Count];
+            for (int i = 0; i < _layout.Count; i++)
             {
                 int n = i < _layout.FullSlots ? rows : _layout.ShortRows;
                 int p = i < _layout.FullSlots ? scores : _layout.ShortScores;
-                _saved[i] = new(A(n*h),A(n*h),A(n*h),A(n*h),A(p),
-                    A(n*h),A(n*h),A(n*h),A(n*2*m),A(n*m));
+                _saved[i] = AllocateSlot(n, p, A);
             }
             _current = _saved[0];
             Boundaries=new CudaDeviceBuffer[owner.Config.LayerCount+1];

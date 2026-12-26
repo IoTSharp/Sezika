@@ -1,5 +1,15 @@
 # 阶段 1–6 实现证据
 
+## 17 源 v5 和相关实验
+
+| 要核对的问题 | 证据入口 | 能确认的范围 |
+| --- | --- | --- |
+| 福海是否已启用自适应缓存？ | [12 月 26 日正式接续](evidence/fuhai-adaptive-resume-2026-12-26.md) | 实际接续来源、构建身份、最长输入、同题基线、监督器启动与看板切换 |
+| 福海缓存提速多少？ | [4090 断点回放](evidence/fuhai-cache-probe-2026-12-25.md) · [四轮计时](evidence/fuhai-cache-probe-2026-12-25.csv) | 同一 64 步的计算吞吐、8,192 tokens 压力测试、32 + 32 步恢复。长期质量与完整阶段墙钟另验 |
+| 长输入后会持续重算吗？ | [自适应激活缓存](evidence/adaptive-activation-cache-2026-12-25.md) · [逐 64 步对照](evidence/adaptive-activation-cache-2026-12-25.csv) | 三种配置的 1,024 步墙钟、内存盘保存、跨进程恢复和两端 544 题同题对照。该轮只做隔离验证 |
+
+## 历史阶段证据
+
 2026-10-07更新：S4-04的既有同权重审计基线已通过[归档闭环验收](evidence/s4-04-baseline-closure-2026-10-07.md)，586条历史结果的双方质量/完整比较/身份与指标分母可自动复核。本轮没有原始capture重评分或新推理；代表性语言质量与校准仍未验收。下文保留原日期的阶段证据。
 
 状态（2026-09-24）：固定真实模型资产、tokenizer oracle、CPU/CUDA encoder 与真实 marker-head typed decision 已落地。S5-04/S5-05 完成 Windows 四后端 Native AOT 性能矩阵及 Ubuntu WSL2 四后端真实模型 AOT smoke；多语言质量与裸机 Linux 性能仍需独立验收。完整口径见 [S5 性能与 AOT 证据](s5-performance-aot.md)及[原始报告](evidence/s5-2026-09-24/)。

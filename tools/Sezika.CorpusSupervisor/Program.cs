@@ -34,6 +34,8 @@ catch (Exception e) { Console.Error.WriteLine(e); return 1; }
 
 internal sealed class Series : IDisposable
 {
+    private sealed record LedgerEntry(long Updates, string Stage, string Report, string Cursor);
+
     private readonly HttpClient http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 65536 };
     private readonly Stopwatch watch = Stopwatch.StartNew();
@@ -104,6 +106,7 @@ internal sealed class Series : IDisposable
         serial ? evaluated && count > 1 : count > 2;
     private bool RetirementWindow() => Remaining > 1200 && !Path.Exists(cancel) && !Path.Exists(stop);
     private static void Need(bool valid, string message) { if (!valid) throw new InvalidDataException(message); }
+    private static bool IsHash(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
     private static string Hash(string path)
     {
         using var f = File.OpenRead(path);
@@ -295,25 +298,89 @@ internal sealed class Series : IDisposable
         Console.WriteLine($"development={done} source_macro_ce={ce:R} sha={Hash(dest)}");
     }
 
+    private List<LedgerEntry> ReadLedger()
+    {
+        var path = Path.Combine(series, "verified.tsv");
+        Need(File.Exists(path), "Existing series ledger missing.");
+        var entries = new List<LedgerEntry>();
+        foreach (var line in File.ReadLines(path))
+        {
+            Need(entries.Count < stages, "Existing series ledger exceeds the stage limit.");
+            var fields = line.Split('\t');
+            Need(fields.Length == 5 && fields[0].Length > 0, "Existing series ledger format differs.");
+            Need(long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var updates) && updates > 0,
+                "Existing series ledger update count differs.");
+            var stage = fields[2];
+            Need(Path.IsPathFullyQualified(stage) && Path.GetFullPath(stage) == stage &&
+                 stage.StartsWith(series + Path.DirectorySeparatorChar, StringComparison.Ordinal),
+                "Existing series ledger stage differs.");
+            Need(IsHash(fields[3]) && IsHash(fields[4]), "Existing series ledger digest differs.");
+            Need(entries.Count == 0 || entries[^1].Updates < updates, "Existing series ledger is not increasing.");
+            entries.Add(new LedgerEntry(updates, stage, fields[3], fields[4]));
+        }
+        Need(entries.Count > 0, "Existing series ledger is empty.");
+        Need(Directory.Exists(entries[^1].Stage), "Existing series last verified stage is missing.");
+        return entries;
+    }
+
+    private int NextStageIndex()
+    {
+        var highest = 0;
+        foreach (var directory in Directory.EnumerateDirectories(series, "stage-*", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(directory);
+            if (name.Length == 10 && int.TryParse(name.AsSpan(6), NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+                highest = Math.Max(highest, index);
+        }
+        return checked(highest + 1);
+    }
+
     internal int Run()
     {
         using var mutex = new FileStream(Path.Combine(root, "supervisor.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        Need(!Path.Exists(series) && !Path.Exists(cancel) && !Path.Exists(stop), "Existing series or control marker.");
+        Need(!Path.Exists(cancel) && !Path.Exists(stop), "Existing control marker.");
         int version = Inputs();
         int batch = CheckpointVerifier.BatchSize(version);
         long total = CheckpointVerifier.Updates(TrainRecords, 1, batch);
-        var position = CheckpointVerifier.Verify(seed, plan, profile, reportHash, deadline.Token);
+        bool existingSeries = Path.Exists(series);
+        List<LedgerEntry>? entries = null;
+        CheckpointVerifier.Position position;
+        string previous;
+        int firstStage;
+        var keep = new Queue<(string Stage, string Report)>();
+        if (existingSeries)
+        {
+            entries = ReadLedger();
+            var last = entries[^1];
+            position = CheckpointVerifier.Verify(last.Stage, plan, profile, last.Report, deadline.Token);
+            Need(position.Updates == last.Updates, "Existing series last verified stage differs.");
+            previous = last.Stage;
+            firstStage = NextStageIndex();
+            Need(firstStage <= stages, "Existing series has no remaining stage slot.");
+            foreach (var entry in entries)
+            {
+                if (Directory.Exists(entry.Stage) && File.Exists(Path.Combine(entry.Stage, "development.json")))
+                    keep.Enqueue((entry.Stage, entry.Report));
+                while (keep.Count > 2) keep.Dequeue();
+            }
+            Console.WriteLine($"resumed={position.Updates} stage={previous} next_stage={firstStage}");
+        }
+        else
+        {
+            position = CheckpointVerifier.Verify(seed, plan, profile, reportHash, deadline.Token);
+            previous = seed;
+            firstStage = 1;
+            Directory.CreateDirectory(series);
+        }
         var done = position.Updates;
-        if (version == 5 && done < total)
+        if (version == 5 && done < total && !existingSeries)
         {
             var baseline = Baseline(version);
             RequireSerialDevelopment(baseline, baseline, position);
         }
-        var previous = seed;
-        Directory.CreateDirectory(series);
-        using var ledger = new StreamWriter(new FileStream(Path.Combine(series, "verified.tsv"), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
-        var keep = new Queue<(string Stage, string Report)>();
-        for (int index = 1; index <= stages && done < total && Remaining >= 1500; index++)
+        using var ledger = new StreamWriter(new FileStream(Path.Combine(series, "verified.tsv"),
+            existingSeries ? FileMode.Append : FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+        for (int index = firstStage; index <= stages && done < total && Remaining >= 1500; index++)
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(86400, Remaining)));
             if (Path.Exists(stop) || Path.Exists(cancel)) break;

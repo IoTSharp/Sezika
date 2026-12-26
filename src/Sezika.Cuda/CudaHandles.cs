@@ -57,6 +57,8 @@ internal sealed class CudaDeviceBuffer : IDisposable
 {
     private ulong _devicePointer;
     private readonly CudaDevice _owner;
+    private CudaDeviceBuffer? _parent;
+    private readonly ulong _byteOffset;
 
     internal CudaDeviceBuffer(nuint byteLength, CudaDevice owner)
     {
@@ -66,16 +68,37 @@ internal sealed class CudaDeviceBuffer : IDisposable
 
     internal nuint ByteLength { get; }
 
+    // A borrowed region never adopts a native pointer and never enters the
+    // device's ownership ledger. Resolve through the owner on each launch so a
+    // view cannot outlive a released allocation, even if its address is reused.
+    internal CudaDeviceBuffer SliceFloats(int offset, int count)
+    {
+        if (_parent is not null) throw new InvalidOperationException("Nested CUDA buffer slices are unsupported.");
+        ObjectDisposedException.ThrowIf(!HasNativePointer, this);
+        if (offset < 0 || count <= 0 || ((ulong)offset + (ulong)count) * sizeof(float) > (ulong)ByteLength)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        return new CudaDeviceBuffer(this, offset, count);
+    }
+
+    private CudaDeviceBuffer(CudaDeviceBuffer parent, int offset, int count)
+        : this(checked((nuint)count * sizeof(float)), parent._owner)
+    {
+        _parent = parent;
+        _byteOffset = (ulong)offset * sizeof(float);
+    }
+
     internal bool HasNativePointer => _devicePointer != 0;
 
     internal void Adopt(ulong value) => _devicePointer = value;
 
-    internal ulong DevicePointer => _devicePointer != 0
-        ? _devicePointer
+    internal ulong DevicePointer => _parent is { } parent
+        ? checked(parent.DevicePointer + _byteOffset)
+        : _devicePointer != 0 ? _devicePointer
         : throw new ObjectDisposedException(nameof(CudaDeviceBuffer));
 
     public void Dispose()
     {
+        _parent = null;
         ulong devicePointer = _devicePointer;
         if (devicePointer != 0 && _owner.ReleaseBuffer(this, devicePointer))
         {

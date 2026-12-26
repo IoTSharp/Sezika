@@ -9,7 +9,7 @@ namespace Sezika.Cuda;
 // silently changes the frozen kernel set, arithmetic, or accumulation order.
 internal sealed record EncoderExperiment(int GroupSize = 8, ulong ExtraActivationBytes = 256UL * 1024 * 1024,
     bool HalfInputs = false, int GlobalHeadChunk = 0, bool TrimLongWorkspace = false, int StageMomentsFrom = 0,
-    int ShortCacheRows = 0, bool OrderedGroups = false)
+    int ShortCacheRows = 0, bool OrderedGroups = false, bool AdaptiveActivations = false)
 {
     internal static readonly string Source = Combine(CudaEncoderBackwardKernels.SourceSha256, GeneratedPerformance.SourceSha256);
     internal static readonly string Manifest = Combine(CudaEncoderBackwardKernels.ManifestSha256, GeneratedPerformance.ManifestSha256);
@@ -86,6 +86,8 @@ public sealed partial class CudaFullEncoderTrainer
     {
         int tokens = 0, candidates = 0, active = 0;
         var trial = _experiment!;
+        var packedLosses = _packedLosses ?? throw new InvalidOperationException("Packed loss storage is unavailable.");
+        var hostLosses = new float[examples.Length];
         // Bind each scale before sorting. Keep the logical batch, update clocks and
         // count denominator intact. Progress counts completed samples, not source indices.
         var samples = new (FullEncoderExample Example, float Weight, int Order)[examples.Length];
@@ -121,6 +123,7 @@ public sealed partial class CudaFullEncoderTrainer
 
         int groupRows = trial.OrderedGroups && trial.ShortCacheRows > 0 ? trial.ShortCacheRows : 2048;
         double loss = 0;
+        int lossOffset = 0;
         for (int first = 0; first < samples.Length;)
         {
             Check(token, watch, seconds);
@@ -204,7 +207,7 @@ public sealed partial class CudaFullEncoderTrainer
             _forward.Norm(f.Boundaries[^1], _finalNorm.Weight, null, f.Final, rows, h, Config.NormEpsilon);
             _backward.Run(EncoderBackwardKernel.PackedLoss, count,
                 [K.View(f.Final), K.View(f.Markers), K.View(_head.Weight), K.View(f.Target), K.View(f.Delta),
-                 K.View(f.Loss), K.View(f.Metadata), K.View(f.Scales), K.Int(count), K.Int(h)]);
+                 K.FloatSlice(packedLosses, lossOffset, count), K.View(f.Metadata), K.View(f.Scales), K.Int(count), K.Int(h)]);
             _backward.Run(EncoderBackwardKernel.PackedInput, rows * h,
                 [K.View(f.MarkerByRow), K.View(f.Metadata), K.View(_head.Weight), K.View(f.Delta),
                  K.View(f.DY), K.Int(rows), K.Int(h)]);
@@ -213,21 +216,25 @@ public sealed partial class CudaFullEncoderTrainer
                  K.View(_head.Gradient), K.Int(count), K.Int(h)]);
             Reverse(f, uniqueCount, token, watch, seconds, slices);
 
-            // A single blocking DtoH copy after all gradient writes. No mid-pass
-            // loss readback or scale re-upload. Reject before allowing any update.
-            var losses = new float[count];
-            _device.CopyFromDevice(losses, f.Loss);
-            Check(token, watch, seconds);
             PhysicalGroups++;
-            for (int b = 0; b < count; b++)
-            {
-                if (!float.IsFinite(losses[b]) || losses[b] < -1e-5f)
-                    throw new ArithmeticException("Invalid packed GPU soft-label loss.");
-                loss += samples[first+b].Weight * Math.Max(0d, losses[b]);
-                progress?.Invoke(first+b+1, samples.Length);
-                CheckDeadline(token, watch, seconds);
-            }
+            lossOffset = checked(lossOffset + count);
             first = end;
+        }
+        if (lossOffset != examples.Length)
+            throw new InvalidDataException("Packed loss slots do not cover the logical batch.");
+        // The logical batch owns one blocking readback. Physical groups have
+        // already submitted their gradients to the same ordered CUDA stream.
+        _device.CopyFromDevice(hostLosses, packedLosses);
+        PackedLossReadbacks++;
+        Check(token, watch, seconds);
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float value = hostLosses[i];
+            if (!float.IsFinite(value) || value < -1e-5f)
+                throw new ArithmeticException("Invalid packed GPU soft-label loss.");
+            loss += samples[i].Weight * Math.Max(0d, value);
+            progress?.Invoke(i + 1, samples.Length);
+            CheckDeadline(token, watch, seconds);
         }
         if (!double.IsFinite(loss)) throw new ArithmeticException("Invalid packed loss total.");
         _hasGradient = true;

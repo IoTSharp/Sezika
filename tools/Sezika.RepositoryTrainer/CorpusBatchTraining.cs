@@ -158,7 +158,7 @@ internal static partial class CorpusWorkflow
     {
         var counts = report.StageBySource;
         long end = RecordsAt(plan, report.CompletedUpdates);
-        if (report.SourceTimingBasis != (plan.ExecutionMode == OrderedFp32Mode ? OrderedTimingBasis : null) ||
+        if (report.SourceTimingBasis != (IsOrdered(plan) ? OrderedTimingBasis : null) ||
             report.Heads is not { } heads || counts is not { Count: >= 1 and <= 17 } ||
             report.CompletedRecords != end || report.CompletedEpochs != end / plan.TrainRecords ||
             report.WithinEpoch != end % plan.TrainRecords || report.GlobalUpdates != GlobalUpdates(plan) ||

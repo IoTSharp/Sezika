@@ -257,7 +257,15 @@ internal static partial class CorpusWorkflow
         var lengths=Lengths(p,corpus,budget);var global=GlobalUpdates(p);var storage=StoragePlan(p);
         var balanced=p.SchemaVersion is 3 or 4 or 5;
         var batched=p.SchemaVersion==5;
-        bool ordered=p.ExecutionMode==OrderedFp32Mode;
+        bool ordered=IsOrdered(p);
+        if (p.ExecutionMode == AdaptiveFp32Mode)
+        {
+            var manifest = Data.Within(Path.GetDirectoryName(Path.GetFullPath(planPath))!, "source-manifest.json");
+            if (Data.FileHash(manifest, budget) != p.SourceManifestSha256)
+                throw new InvalidDataException("Adaptive training source manifest differs.");
+            var settings = ExecutionSettings(p);
+            Console.WriteLine($"execution={p.ExecutionMode} adaptive={settings.AdaptiveActivations} extra_bytes={settings.ExtraActivationBytes} group_rows={settings.ShortCacheRows} group_size={settings.GroupSize}");
+        }
         var policy=balanced ? TrainingPolicy(corpus,lengths,budget) : null;
         // Standalone balanced stages reserve time for a full checkpoint and stop at
         // committed updates. They never delegate to the legacy resident controller.

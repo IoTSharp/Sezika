@@ -1,4 +1,10 @@
-# 2026-12-21 福海已在保序合批 FP32 上接续 17 源全量训练
+# 福海 17 源 v5 训练交接
+
+**2026-12-26 01:24（北京时间）正式训练已恢复。** 以 [福海自适应系列](docs/evidence/fuhai-adaptive-resume-2026-12-26.md) 和 `sz-adaptive-add0-full.service` 为准。共卡业务启停期间触发健康保护，第 1 阶段安全保存至 **623,616** 步，账本、报告、四文件和独立读回一致。当前可续训断点为新根的 `full/stage-0001/checkpoint-0000623616`，与旧实验临时目录分开。第 1 阶段没有新开发评测。业务连续恢复后，保护记录已归档，同一系列 01:23:54 恢复，第 2 阶段目标 **640,000**，看板读回 **623,630** 步。保持原保护策略。
+
+**2026-12-26 01:14（北京时间）已启动。** 当前正式根为 `/root/sezika-experiments/adaptive-v5-20261226-01a2add0`，监督单元 `sz-adaptive-add0-full.service`，执行模式 `ordered-adaptive-fp32-v1`，768 MiB / 256 行。见[正式接续与现场核验](docs/evidence/fuhai-adaptive-resume-2026-12-26.md)。从前驱已验 622,592 步做一次实际移交，独立验到 `seed/checkpoint-0000622593`。第 1 阶段目标 638,977，整轮仍为 1,824,090 步。看板已切换，观测到 623,140 步。新基线 622,593 步开发集宏平均交叉熵 1.43428，BoolQ 负例 0/15。后续核实以现场时间、日志、已验账本和评测为准。
+
+## 2026-12-21 福海已在保序合批 FP32 上接续 17 源全量训练
 
 先读[目标卡对照与验收](docs/evidence/fuhai-ordered-2026-12-21.md)。新根 `/root/sezika-experiments/ordered-v5-20261221-01a293ec`，单元 `sz-293ec-full.service`，启动时 Supervisor 3916969、Trainer 3916997。按单元、启动时间、父链、可执行 SHA 和日志重核实时身份。第 224,899 步为外部种子，首段目标 241,283。检查新根 STOP、CANCEL、full.log、full/verified.tsv、阶段 development.json、业务和 GPU 再操作，避免重复启动。新计划旁的 source-manifest.json 参与独立验证。
 

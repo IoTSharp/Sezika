@@ -3,7 +3,7 @@ using Sezika.Cuda;
 namespace Sezika.RepositoryTrainer;
 
 // Only pinned upgrades are admitted. Existing predecessor files retain their ID.
-internal sealed record SerialParent(string Root, string ReportSha, bool Ordered = false);
+internal sealed record SerialParent(string Root, string ReportSha, string NextMode);
 internal sealed record SerialLineage(string PlanSha256, string ProfileSha256, string ReportSha256,
     string CheckpointSha256, string CursorSha256, long Updates, HeadUpdateCounts Heads);
 
@@ -15,34 +15,51 @@ internal static partial class CorpusWorkflow
     private const string SerialProfileSha = "8ff94e737738ecbd125fa64ae32991be204a3a72a80f9f7885b05f27b6bc4baa";
     private const string SerialTrainerSha = "d6143e234f8131ae4a7581f745a4089994465e3f65d09d1fba0a5d4e6c5cbd80";
 
-    private static CorpusRunPlan ReadParentPlan(string path, RunBudget budget, bool ordered)
+    private const string OrderedPlanSha = "75484fb01570dd43d8ef4166c6f2185dc539429f6f601655a037aee7201d9aeb";
+    private const string OrderedProfileSha = "7952d98d32eac30a72a3fa483e33779d503dfafaa804652b76c1491527351438";
+    private const string OrderedReportSha = "db4d18d8887b781751a2ed0854598bf02805ad0be8006ada60966c926c32cde2";
+    private const string OrderedLedgerSha = "d57a77f55316c47770ddc87773097083ba2334f28371346040e0bd82386d8d46";
+    private const string OrderedStopSha = "9ff784a4aacaa69fff4886f4e7a885ee010a45d7818870547758b63b189edbf6";
+
+    private static (string? Mode, string Plan, string Profile) Predecessor(string nextMode) => nextMode switch
     {
+        SerialFp32Mode => (null, ParentPlanSha, ParentProfileSha),
+        OrderedFp32Mode => (SerialFp32Mode, SerialPlanSha, SerialProfileSha),
+        AdaptiveFp32Mode => (OrderedFp32Mode, OrderedPlanSha, OrderedProfileSha),
+        _ => throw new InvalidDataException("Unknown FP32 handoff.")
+    };
+
+    private static CorpusRunPlan ReadParentPlan(string path, RunBudget budget, string nextMode)
+    {
+        var expected = Predecessor(nextMode);
         using var pin = File.OpenRead(path);
-        if (Data.FileHash(path, budget) != (ordered ? SerialPlanSha : ParentPlanSha))
+        if (Data.FileHash(path, budget) != expected.Plan)
             throw new InvalidDataException("Unrecognized v5 parent plan.");
         var p = Assets.Read(path, CorpusWorkflowJson.Default.CorpusRunPlan);
-        if (p.ExecutionMode != (ordered ? SerialFp32Mode : null) || p.SchemaVersion != 5 ||
-            p.Schedule != BatchSchedule || !p.ExperimentalOnly || p.SourceManifestSha256 != null ||
-            (ordered && p.TrainerSha256 != SerialTrainerSha))
+        if (p.ExecutionMode != expected.Mode || p.SchemaVersion != 5 ||
+            p.Schedule != BatchSchedule || !p.ExperimentalOnly || IsOrdered(p) != (p.SourceManifestSha256 != null) ||
+            (nextMode == OrderedFp32Mode && p.TrainerSha256 != SerialTrainerSha))
             throw new InvalidDataException("Parent execution policy differs.");
         return p;
     }
 
-    private static CorpusRunPlan ParentPlan(string root, RunBudget budget, bool ordered)
+    private static CorpusRunPlan ParentPlan(string root, RunBudget budget, string nextMode)
     {
-        var p = ReadParentPlan(Data.Within(root, "plan.json"), budget, ordered);
-        if (Data.FileHash(Data.Within(root,"Trainer"), budget) != p.TrainerSha256)
+        var p = ReadParentPlan(Data.Within(root, "plan.json"), budget, nextMode);
+        if (Data.FileHash(Data.Within(root,"Trainer"), budget) != p.TrainerSha256 ||
+            IsOrdered(p) && Data.FileHash(Data.Within(root,"source-manifest.json"), budget) != p.SourceManifestSha256)
             throw new InvalidDataException("Parent trainer or execution policy differs.");
         return p;
     }
 
-    private static void SameRecipe(CorpusRunPlan source, CorpusRunPlan next, bool ordered)
+    private static void SameRecipe(CorpusRunPlan source, CorpusRunPlan next, string mode)
     {
-        // The first transition changes kernels. The second changes grouping
-        // and memory use with the same PTX, without changing the physical cursor.
-        string mode = ordered ? OrderedFp32Mode : SerialFp32Mode;
+        // Only the first upgrade changes kernels. Both ordered upgrades
+        // preserve the PTX, optimizer clocks and physical cursor.
+        bool ordered = mode is OrderedFp32Mode or AdaptiveFp32Mode;
         if (next.RunId == source.RunId || next.TrainerSha256 == source.TrainerSha256 ||
-            source.ExecutionMode != (ordered ? SerialFp32Mode : null) ||
+            source.ExecutionMode != Predecessor(mode).Mode ||
+            ordered && next.SourceManifestSha256 == source.SourceManifestSha256 ||
             next.ExecutionMode != mode || next.SourceCommit == source.SourceCommit ||
             next != (source with { RunId = next.RunId, SourceCommit = next.SourceCommit,
                 TrainerSha256 = next.TrainerSha256, ExecutionMode = mode,
@@ -52,20 +69,21 @@ internal static partial class CorpusWorkflow
     }
 
     internal static void PrepareSerial(string parent, string runId, string commit, string output, RunBudget budget,
-        string? sourceManifest = null)
+        string mode, string? sourceManifest)
     {
         budget.Check();
-        bool ordered = sourceManifest != null;
-        var p = ParentPlan(parent,budget,ordered);
+        bool ordered = mode is OrderedFp32Mode or AdaptiveFp32Mode;
+        var p = ParentPlan(parent,budget,mode);
+        if (ordered != (sourceManifest != null)) throw new InvalidDataException("Missing or unexpected source manifest.");
         if (commit.Length != 40 || !commit.All(char.IsAsciiHexDigit) || runId.Length is < 3 or > 64 ||
             !runId.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-') ||
             Path.GetFileNameWithoutExtension(Environment.ProcessPath!) == "dotnet" || Path.Exists(output) ||
             (sourceManifest != null && new FileInfo(sourceManifest).Length is < 1 or > 134217728))
             throw new InvalidDataException("Require a new plan, exact source commit and bounded build manifest for ordered mode.");
-        var next = p with { RunId = runId, SourceCommit = commit, ExecutionMode = ordered ? OrderedFp32Mode : SerialFp32Mode,
+        var next = p with { RunId = runId, SourceCommit = commit, ExecutionMode = mode,
             SourceManifestSha256 = sourceManifest == null ? null : Data.FileHash(sourceManifest, budget),
             TrainerSha256 = Data.FileHash(Environment.ProcessPath!,budget) };
-        SameRecipe(p,next,ordered);
+        SameRecipe(p,next,mode);
         Data.WriteNew(output,next,CorpusWorkflowJson.Default.CorpusRunPlan);
         if (Plan(output,budget,out var sha) != next) throw new InvalidDataException("Plan readback mismatch.");
         if (ordered) Console.WriteLine($"ordered_plan source_manifest={next.SourceManifestSha256}");
@@ -77,12 +95,19 @@ internal static partial class CorpusWorkflow
     {
         budget.Check();
         var root = Path.GetFullPath(parent.Root);
-        var p = ParentPlan(root,budget,parent.Ordered);
-        SameRecipe(p,next,parent.Ordered);
-        string planSha = parent.Ordered ? SerialPlanSha : ParentPlanSha;
-        string profileSha = parent.Ordered ? SerialProfileSha : ParentProfileSha;
+        var p = ParentPlan(root,budget,parent.NextMode);
+        SameRecipe(p,next,parent.NextMode);
+        var (_, planSha, profileSha) = Predecessor(parent.NextMode);
+        bool adaptive = parent.NextMode == AdaptiveFp32Mode;
+        // The disk guard STOP for this exact recovery ledger was archived
+        // after cleanup. Never synthesize or move a marker on the parent.
+        bool stopped = adaptive
+            ? parent.ReportSha == OrderedReportSha && !Path.Exists(Data.Within(root, "STOP")) &&
+              Data.FileHash(Data.Within(root, "STOP.after-cleanup-20261225"), budget) == OrderedStopSha &&
+              Data.FileHash(Data.Within(root, "full/verified.tsv"), budget) == OrderedLedgerSha
+            : File.Exists(Data.Within(root,"STOP"));
         var profilePath = Data.Within(root,"profile/profile.json");
-        if (Data.FileHash(profilePath,budget) != profileSha || !File.Exists(Data.Within(root,"STOP")) ||
+        if (Data.FileHash(profilePath,budget) != profileSha || !stopped ||
             Path.Exists(Data.Within(root,"CANCEL")))
             throw new InvalidDataException("Parent profile or safe-stop marker invalid.");
         var old = inputs with { PlanSha256 = planSha, BackwardManifestSha256 = ExecutionManifest(p) };
@@ -108,7 +133,8 @@ internal static partial class CorpusWorkflow
             end = step;
         }
         if (last == null || last[3] != parent.ReportSha || end >= GlobalUpdates(p) ||
-            (parent.Ordered && Path.Exists(Data.Within(root, $"full/stage-{count+1:D4}"))) ||
+            (IsOrdered(next) && Path.Exists(Data.Within(root, $"full/stage-{count+1:D4}"))) ||
+            (adaptive && end != 622592) ||
             Path.GetFullPath(checkpoint) != Data.Within(last[2],$"checkpoint-{end:D10}"))
             throw new InvalidDataException("Not the pinned terminal parent checkpoint.");
         string stage = last[2];
@@ -131,15 +157,19 @@ internal static partial class CorpusWorkflow
         return (p,old,new(planSha,profileSha,parent.ReportSha,report.CheckpointReceiptSha256,last[4],end,heads));
     }
 
-    internal static void CheckHandoff(string path, RunBudget budget, bool ordered = false)
+    internal static void CheckHandoff(string path, RunBudget budget, string mode)
     {
         CheckSerialMode(budget);
-        var p = ReadParentPlan(path,budget,ordered);
-        var ok = p with { RunId = ordered ? "ordered-check" : "serial-check", SourceCommit = new('a',40),
-            TrainerSha256 = new('1',64), ExecutionMode = ordered ? OrderedFp32Mode : SerialFp32Mode,
-            SourceManifestSha256 = ordered ? new string('b',64) : null };
-        SameRecipe(p,ok,ordered);
-        if (ordered) CheckOrderedMode(p,ok,budget);
+        var p = ReadParentPlan(path,budget,mode);
+        var ok = p with { RunId = "fp32-upgrade-check", SourceCommit = new('a',40),
+            TrainerSha256 = new('1',64), ExecutionMode = mode,
+            SourceManifestSha256 = mode == SerialFp32Mode ? null : new string('b',64) };
+        SameRecipe(p,ok,mode);
+        if (mode == OrderedFp32Mode) CheckOrderedMode(p,ok,budget);
+        if (mode == AdaptiveFp32Mode)
+        {
+            CheckAdaptiveMode(p, ok, budget);
+        }
         CorpusRunPlan[] changed = [ok with { Seed = 19 }, ok with { EncoderRate = p.EncoderRate * 2 },
             ok with { MaximumTokens = 4096 }, ok with { TrainRecords = p.TrainRecords - 1 },
             ok with { ExpectedGpuUuid = new('2',32) }, ok with { ModelCommit = new('0',40) },
@@ -147,7 +177,7 @@ internal static partial class CorpusWorkflow
         foreach (var invalid in changed)
         {
             budget.Check();
-            try { SameRecipe(p,invalid,ordered); }
+            try { SameRecipe(p,invalid,mode); }
             catch (InvalidDataException) { continue; }
             throw new InvalidDataException("Invalid serial upgrade was accepted.");
         }

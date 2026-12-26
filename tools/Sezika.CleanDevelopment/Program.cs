@@ -7,6 +7,8 @@ try
         return CorpusWorkflow.CivilTrial(args);
     if (args.Length > 0 && args[0] == "encoder-trial")
         return CorpusWorkflow.EncoderTrial(args);
+    if (args.Length > 0 && args[0] == "cache-probe")
+        return CorpusWorkflow.CacheProbe(args);
     if (args.Length > 0 && args[0] is "v5" or "v5-labels" or "v5-factors")
         return CorpusWorkflow.RunBias(args);
     if (args.Length > 0 && args[0] == "v5-seed")
@@ -60,6 +62,7 @@ try
     if (args is ["check", var receipt])
     {
         using var tiny = new RunBudget(30, null);
+        CorpusWorkflow.CheckCacheProbe();
         CorpusWorkflow.CleanChecks(tiny);
         CorpusWorkflow.BooleanChecks(tiny);
         CorpusWorkflow.ComparisonChecks(tiny);

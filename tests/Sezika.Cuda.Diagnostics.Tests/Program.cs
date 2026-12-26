@@ -6,6 +6,8 @@ using Sezika.Cuda;
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(
     args.Length == 1 && args[0] is "--chunk-attention" or "--chunk-attention-tiny" ? 210 :
     args.Length == 2 && args[0] is "--encoder-performance" or "--encoder-performance-tiny" ? 240 :
+    args.Length == 2 && args[0] is "--activation-cache-performance" or "--activation-cache-performance-tiny" or
+        "--adaptive-cache" or "--adaptive-cache-tiny" ? 300 :
     args.Length == 1 && args[0] is "--packed-encoder" or "--packed-encoder-tiny" ? 110 :
     args.Length == 1 && args[0] is "--kernel-performance" or "--kernel-performance-tiny" ? 110 :
     args.Length == 1 && args[0] is "--full-encoder-optimization" or "--full-encoder-optimization-tiny" or "--active-heads" or "--active-heads-tiny" ? 110 :
@@ -79,11 +81,24 @@ try
         Console.WriteLine($"Encoder checks={passed} quality=NOT_RUN updates=0");
         return 0;
     }
+    if (args.Length == 2 && args[0] is "--activation-cache-performance" or "--activation-cache-performance-tiny" or
+        "--adaptive-cache" or "--adaptive-cache-tiny")
+    {
+        using var gpu = CudaDevice.Open();
+        global::Sezika.Cuda.Diagnostics.Tests.ActivationCachePerformanceChecks.Run(gpu, args[1], Check,
+            deadline.Token, args[0].EndsWith("-tiny", StringComparison.Ordinal),
+            args[0].StartsWith("--adaptive-cache", StringComparison.Ordinal));
+        CheckNoResources(gpu, "activation cache performance checks release all resources");
+        Console.WriteLine($"Activation cache checks={passed} quality=NOT_RUN updates=0");
+        return 0;
+    }
     if (args.Length == 1 && args[0] is "--packed-encoder" or "--packed-encoder-tiny")
     {
         using var gpu = CudaDevice.Open();
         global::Sezika.Cuda.Diagnostics.Tests.PackedEncoderChecks.Run(gpu, Check, deadline.Token,
             args[0].EndsWith("-tiny", StringComparison.Ordinal));
+        if (args[0] == "--packed-encoder")
+            global::Sezika.Cuda.Diagnostics.Tests.PackedEncoderChecks.CheckAdaptiveFailure(gpu, Check, deadline.Token);
         CheckNoResources(gpu, "packed encoder releases all resources");
         Console.WriteLine($"Packed encoder checks={passed} synthetic only");
         return 0;

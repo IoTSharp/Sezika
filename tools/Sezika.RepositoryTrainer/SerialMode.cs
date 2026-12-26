@@ -8,6 +8,8 @@ internal static partial class CorpusWorkflow
 {
     internal const string SerialFp32Mode = "serial-fp32-v1";
     internal const string OrderedFp32Mode = "ordered-fp32-v1";
+    internal const string AdaptiveFp32Mode = "ordered-adaptive-fp32-v1";
+    private static bool IsOrdered(CorpusRunPlan p) => p.ExecutionMode is OrderedFp32Mode or AdaptiveFp32Mode;
 
     // The plan digest pins the execution mode. The order digest still describes
     // the same v5 records, six-way expansion, batch boundaries and head clocks.
@@ -15,7 +17,7 @@ internal static partial class CorpusWorkflow
     {
         null when p.SourceManifestSha256 is null => false,
         SerialFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule, SourceManifestSha256: null } => true,
-        OrderedFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule, SequenceEncoding: "json-unicode-v1",
+        OrderedFp32Mode or AdaptiveFp32Mode when p is { SchemaVersion: 5, Schedule: BatchSchedule, SequenceEncoding: "json-unicode-v1",
             SourceManifestSha256: { Length: 64 } sha } && sha.All(char.IsAsciiHexDigit) => true,
         _ => throw new InvalidDataException("Unknown execution mode or incompatible corpus schedule.")
     };
@@ -30,6 +32,15 @@ internal static partial class CorpusWorkflow
         HalfInputs: false, GlobalHeadChunk: 0, TrimLongWorkspace: false, StageMomentsFrom: 0,
         ShortCacheRows: 192, OrderedGroups: true);
 
+    private static EncoderExperiment ExecutionSettings(CorpusRunPlan p) => p.ExecutionMode switch
+    {
+        SerialFp32Mode => SerialSettings(),
+        OrderedFp32Mode => OrderedSettings(),
+        AdaptiveFp32Mode => OrderedSettings() with
+            { ShortCacheRows = 256, ExtraActivationBytes = 768UL << 20, AdaptiveActivations = true },
+        _ => throw new InvalidDataException("No optimized training configuration for this execution mode.")
+    };
+
     internal static CudaFullEncoderTrainer TrainingDevice(CorpusRunPlan p, CudaDevice device,
         IndependentEncoderModelPackage model, RunBudget budget)
     {
@@ -38,11 +49,11 @@ internal static partial class CorpusWorkflow
             return new(device, model.Encoder.Config, model.Encoder.Weights,
                 maximumOwnedBytes: p.MaximumOwnedBytes, cancellationToken: budget.Token);
 
-        // The two optimized paths use the same PTX. Their plan and executable
+        // The optimized paths use the same PTX. Their plan and executable
         // identities bind distinct host-side grouping and cache settings.
         return new(device, model.Encoder.Config, model.Encoder.Weights, null, p.MaximumOwnedBytes,
             budget.Token, optimized: true, synchronizationInterval: 4,
-            experiment: p.ExecutionMode == OrderedFp32Mode ? OrderedSettings() : SerialSettings());
+            experiment: ExecutionSettings(p));
     }
 
     private static void RequireGradientManifest(FullEncoderGradientResult result, string expected)
@@ -72,7 +83,7 @@ internal static partial class CorpusWorkflow
         foreach (var bad in invalid)
         {
             budget.Check();
-            try { SameRecipe(parent,bad,true); }
+            try { SameRecipe(parent,bad,OrderedFp32Mode); }
             catch (InvalidDataException) { continue; }
             throw new InvalidDataException("Invalid ordered upgrade was accepted.");
         }
@@ -85,6 +96,32 @@ internal static partial class CorpusWorkflow
             batch.Counts["b"] != new SourceTiming(1,4,2,1){ Examples=1 })
             throw new InvalidDataException("Mixed-source timing attribution changed.");
         Console.WriteLine($"PASS_ordered_fp32_plan_only rejected={invalid.Length} source_timing={OrderedTimingBasis} gpu=NOT_RUN");
+    }
+
+    private static void CheckAdaptiveMode(CorpusRunPlan previous, CorpusRunPlan next, RunBudget budget)
+    {
+        var expected = new EncoderExperiment(GroupSize: 8, ShortCacheRows: 256,
+            OrderedGroups: true, ExtraActivationBytes: 768UL << 20, AdaptiveActivations: true);
+        var json = CorpusWorkflowJson.Default.CorpusRunPlan;
+        if (!IsOrdered(next) || ExecutionSettings(previous) != OrderedSettings() ||
+            ExecutionSettings(next) != expected || RecordsAt(next, 622592) != 4980736 ||
+            GlobalUpdates(next) != 1824090 || next.CheckpointEvery != 1024 ||
+            JsonSerializer.Deserialize(JsonSerializer.Serialize(next, json), json) != next)
+            throw new InvalidDataException("Adaptive training settings or resume contract differ.");
+        CorpusRunPlan[] invalid = [
+            next with { SourceManifestSha256 = null }, next with { SourceManifestSha256 = previous.SourceManifestSha256 },
+            next with { SourceManifestSha256 = new('z', 64) }, next with { ExecutionMode = OrderedFp32Mode },
+            next with { TrainerSha256 = previous.TrainerSha256 }, next with { CheckpointEvery = 2048 },
+            next with { MaximumOwnedBytes = 16UL << 30 }, next with { SequenceEncoding = null }
+        ];
+        foreach (var bad in invalid)
+        {
+            budget.Check();
+            try { SameRecipe(previous,bad,AdaptiveFp32Mode); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidDataException("Invalid adaptive upgrade accepted.");
+        }
+        Console.WriteLine($"PASS_adaptive_fp32_plan_only rejected={invalid.Length} GPU=NOT_RUN");
     }
 
     internal static void CheckSerialMode(RunBudget budget)
